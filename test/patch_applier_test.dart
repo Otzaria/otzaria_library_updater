@@ -2881,6 +2881,44 @@ void main() {
       expect(readOnlyFileUri(r'/data/a\b.db'), 'file:///data/a\\b.db?mode=ro');
     }, testOn: '!windows');
 
+    test('ב-WAL עם קורא פתוח, ה-apply לא כותב לקובץ ה-DB (בלי checkpoint)',
+        () {
+      // מעל 1000 עמודים ב-WAL (סף ה-checkpoint האוטומטי), בשורות מעטות.
+      final big = 'x' * 60000;
+      final base = buildBaseDb(version: 1, sourceRows: [
+        [1, 'a'],
+      ]);
+      final rows = [
+        for (var i = 1; i <= 80; i++) [i, '$big$i'],
+      ];
+      final patch = buildPatchDb(from: 1, to: 2, upsertSource: rows);
+      final expected = buildBaseDb(version: 2, sourceRows: rows);
+      final manifest = _manifest(
+        from: 1,
+        to: 2,
+        fromHash: _hashOf(base),
+        toHash: _hashOf(expected),
+      );
+      final reader = sqlite3.sqlite3.open(base);
+      try {
+        reader.execute('PRAGMA journal_mode = WAL');
+        final before = File(base).readAsBytesSync();
+
+        final r =
+            _applier.apply(dbPath: base, patchPath: patch, manifest: manifest);
+
+        expect(r.resultHash, manifest.toContentHash);
+        expect(File(base).readAsBytesSync(), before);
+        expect(File('$base-wal').lengthSync(), greaterThan(0));
+        expect(
+            reader.select('SELECT count(*) AS n FROM source').first['n'], 80);
+        reader.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+      } finally {
+        reader.close();
+      }
+      expect(_hashOf(base), manifest.toContentHash);
+    });
+
     test('ה-hash רץ עם temp_store=FILE ו-cache_size של שלב ה-hash', () {
       final base = buildBaseDb(version: 1, sourceRows: [
         [1, 'a'],

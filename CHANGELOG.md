@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `PatchApplier.apply` no longer checkpoints a WAL-mode DB, neither when it
+  commits nor when its connection closes. The flush of the main DB file made
+  open readers on Windows wait for the file size, which froze the app's UI
+  while an update was applied. The changes stay in `-wal`; the consumer runs
+  `wal_checkpoint` (or leaves WAL) before using the DB file's raw bytes.
+  Rollback-journal DBs are not affected.
+
 - `LibraryDbRecoveryService.beginApply`, `rollback` and `recoverIfNeeded`, and
   `OfflineLibraryDbRecoveryService.beginApply`, use asynchronous file I/O. The
   recovery marker is still flushed before the DB is renamed, but the write no

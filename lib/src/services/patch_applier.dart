@@ -47,6 +47,9 @@ const String kPatchStat1SnapshotTable = 'stat1_snapshot';
 /// `SQLITE_CONSTRAINT` — קוד התוצאה הבסיסי של כל הפרת אילוץ.
 const int _sqliteConstraint = 19;
 
+/// SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE; אין לו קבוע בחבילת sqlite3.
+const int _sqliteDbConfigNoCheckpointOnClose = 1006;
+
 /// URI של SQLite לפתיחת [path] לקריאה בלבד. `file:////host/share` שומר על
 /// נתיב UNC; רק `%`, `?` ו-`#` מקודדים, והיתר עובר כ-UTF-8 כפי שהוא.
 String readOnlyFileUri(String path) {
@@ -277,6 +280,9 @@ class PatchApplier {
   /// חוזה [apply] עבור צרכנים קיימים: חזרה מוצלחת פירושה שה-DB כולו אומת
   /// לפני ה-commit. צרכן שמפעיל זאת חייב להריץ [verifyTableHashes] על
   /// [PatchApplyResult.deferredTables] אחרי ה-commit.
+  ///
+  /// DB במצב WAL: [apply] אינו מריץ checkpoint, והשינויים נשארים ב-`-wal`.
+  /// הצרכן מריץ `wal_checkpoint` לפני שימוש בבתים של קובץ ה-DB עצמו.
   PatchApplyResult apply({
     required String dbPath,
     required String patchPath,
@@ -317,6 +323,10 @@ class PatchApplier {
       // אכיפת FK פעילה (כמו צד הייצור). מחוץ ל-transaction — לא ניתן לשינוי
       // בתוך transaction. בתוך ה-transaction מוסיפים defer_foreign_keys.
       db.execute('PRAGMA foreign_keys = ON');
+      // ב-WAL, checkpoint שוטף את קובץ ה-DB, ו-Windows חוסם בינתיים קוראים
+      // פתוחים. לא ב-COMMIT ולא בסגירה: הצרכן מריץ אותו כשהקוראים סגורים.
+      db.execute('PRAGMA wal_autocheckpoint = 0');
+      db.config.setIntConfig(_sqliteDbConfigNoCheckpointOnClose, 1);
       _tuneConnection(db, cacheSizeKib);
 
       // ── preflight: גרסה וסכמה מקומיות ──
