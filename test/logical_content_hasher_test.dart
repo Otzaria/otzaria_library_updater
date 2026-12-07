@@ -98,9 +98,9 @@ void main() {
       db.execute("INSERT INTO source VALUES (1,'aleph'),(2,'bet'),(3,'gimel')");
       expect(
         _hasher.compute(db,
-            tableOrder: kHashTableOrder, rowOrder: kHashRowOrder),
-        // 45 טבלאות ב-kHashTableOrder (סכמה 7) — כל שם נכתב כ-
-        // marker גם כשהטבלה נעדרת, לכן ה-golden מתעדכן עם סנכרון הרשימה.
+            tableOrder: kHashTableOrderSchema7, rowOrder: kHashRowOrderSchema7),
+        // סדר סכמה 7 קפוא; כל שם טבלה נכתב כ-
+        // marker גם כשהטבלה נעדרת.
         'f908089db0ce13f4efa59fce69fd5615e105f83152fde8660f64edd9f76da169',
       );
       expect(

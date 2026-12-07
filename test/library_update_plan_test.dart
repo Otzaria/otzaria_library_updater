@@ -143,13 +143,18 @@ void main() {
             isTrue);
       });
 
-      test('סכמת יעד שאין לה סדר hash (7→8) — לא נתמך', () {
+      test('מעבר 7→8 נתמך', () {
         expect(edge(27, 28, fromSchema: 7, toSchema: 8).hasSupportedSchema,
+            isTrue);
+      });
+
+      test('סכמת יעד שאין לה סדר hash (8→9) — לא נתמך', () {
+        expect(edge(27, 28, fromSchema: 8, toSchema: 9).hasSupportedSchema,
             isFalse);
       });
 
-      test('שני הקצות לא מוכרים (8→9) — לא נתמך', () {
-        expect(edge(28, 29, fromSchema: 8, toSchema: 9).hasSupportedSchema,
+      test('שני הקצות לא מוכרים (9→10) — לא נתמך', () {
+        expect(edge(28, 29, fromSchema: 9, toSchema: 10).hasSupportedSchema,
             isFalse);
       });
     });
