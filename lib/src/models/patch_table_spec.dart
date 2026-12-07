@@ -28,8 +28,10 @@ const List<PatchTableSpec> kPatchTablesInFkOrder = [
   PatchTableSpec('tocText', ['id'], updatable: true),
   PatchTableSpec('generation', ['id'], updatable: true),
   PatchTableSpec('category', ['id'], updatable: true),
-  PatchTableSpec('category_closure', ['ancestorId', 'descendantId'],
-      updatable: false),
+  PatchTableSpec('category_closure', [
+    'ancestorId',
+    'descendantId',
+  ], updatable: false),
   PatchTableSpec('book', ['id'], updatable: true),
   PatchTableSpec('book_author', ['bookId', 'authorId'], updatable: false),
   PatchTableSpec('book_base_text', ['bookId', 'baseBookId'], updatable: false),
@@ -37,8 +39,10 @@ const List<PatchTableSpec> kPatchTablesInFkOrder = [
   PatchTableSpec('book_pub_place', ['bookId', 'pubPlaceId'], updatable: false),
   PatchTableSpec('book_pub_date', ['bookId', 'pubDateId'], updatable: false),
   PatchTableSpec('book_acronym', ['bookId', 'term'], updatable: false),
-  PatchTableSpec('book_generation', ['bookId', 'generationId'],
-      updatable: false),
+  PatchTableSpec('book_generation', [
+    'bookId',
+    'generationId',
+  ], updatable: false),
   PatchTableSpec('tocEntry', ['id'], updatable: true),
   PatchTableSpec('line', ['id'], updatable: true),
   // סכמה 6. תוכן השורה בטבלה נפרדת, שורה אחת לכל שורת line עם אותו id.
@@ -47,16 +51,25 @@ const List<PatchTableSpec> kPatchTablesInFkOrder = [
   PatchTableSpec('zstd_dict', ['id'], updatable: true),
   PatchTableSpec('line_toc', ['lineId'], updatable: true),
   // סכמה 4. טבלת מפתח טהורה — כל עמודותיה PK, אין מה לעדכן בהתנגשות.
-  PatchTableSpec('line_ref', ['bookId', 'refKeyHash', 'lineIndex'],
-      updatable: false),
+  PatchTableSpec('line_ref', [
+    'bookId',
+    'refKeyHash',
+    'lineIndex',
+  ], updatable: false),
   // סכמה 5. אינדקס דיבורי-המתחיל — dhDisplay (הצורה המודפסת) נלווית למפתח.
   PatchTableSpec('line_dh', ['bookId', 'dhText', 'lineIndex'], updatable: true),
   PatchTableSpec('link', ['id'], updatable: true),
-  PatchTableSpec('link_anchor', ['linkId', 'side', 'charStart'],
-      updatable: true),
+  PatchTableSpec('link_anchor', [
+    'linkId',
+    'side',
+    'charStart',
+  ], updatable: true),
   PatchTableSpec('link_range', ['linkId', 'side'], updatable: true),
-  PatchTableSpec('link_coverage', ['lineId', 'linkId', 'side'],
-      updatable: false),
+  PatchTableSpec('link_coverage', [
+    'lineId',
+    'linkId',
+    'side',
+  ], updatable: false),
   // reasonMask עשוי להשתנות כאשר המפתח נשאר זהה.
   PatchTableSpec('link_suppressed_side', ['linkId', 'side'], updatable: true),
   PatchTableSpec('book_has_links', ['bookId'], updatable: true),
@@ -65,8 +78,10 @@ const List<PatchTableSpec> kPatchTablesInFkOrder = [
   PatchTableSpec('alt_toc_structure', ['id'], updatable: true),
   PatchTableSpec('alt_toc_entry', ['id'], updatable: true),
   PatchTableSpec('line_alt_toc', ['lineId', 'structureId'], updatable: true),
-  PatchTableSpec('default_commentator', ['bookId', 'commentatorBookId'],
-      updatable: true),
+  PatchTableSpec('default_commentator', [
+    'bookId',
+    'commentatorBookId',
+  ], updatable: true),
   PatchTableSpec('default_targum', ['bookId', 'targumBookId'], updatable: true),
   // סכמה 7. טקסטי באנר, באנר והגבלת מו"ל לספר, שמות קודש מאומתים והערות
   // שוליים לשורה, ושמות הקודש שבגוף ההערות.
@@ -75,8 +90,21 @@ const List<PatchTableSpec> kPatchTablesInFkOrder = [
   PatchTableSpec('book_protection', ['bookId'], updatable: true),
   PatchTableSpec('line_divine_name', ['lineId', 'charStart'], updatable: true),
   PatchTableSpec('line_note', ['lineId', 'noteIndex'], updatable: true),
-  PatchTableSpec('line_note_divine_name', ['lineId', 'noteIndex', 'charStart'],
-      updatable: true),
+  PatchTableSpec('line_note_divine_name', [
+    'lineId',
+    'noteIndex',
+    'charStart',
+  ], updatable: true),
+  PatchTableSpec('fixed_page_edition', ['id'], updatable: true),
+  PatchTableSpec('fixed_page_dependency', [
+    'editionId',
+    'bookId',
+  ], updatable: true),
+  PatchTableSpec('fixed_page_page', [
+    'editionId',
+    'volume',
+    'page',
+  ], updatable: true),
   PatchTableSpec('schema_meta', ['key'], updatable: true),
 ];
 
@@ -120,7 +148,7 @@ const List<String> kHashTableOrderSchema2 = [
 ];
 
 /// גרסת סכמת ה-DB הלוגית הגבוהה ביותר שה-hasher וה-planner מכירים.
-const int kSupportedDbSchemaVersion = 7;
+const int kSupportedDbSchemaVersion = 8;
 
 /// הסכמה שצרכן מקבל כשאינו מצהיר אחרת. קורא `line_content` (סכמה 6) מצהיר
 /// במפורש, כך ש-build של אפליקציה ישנה מול `ref: main` צף לא יוריד DB שאינו קורא.
@@ -317,7 +345,58 @@ const List<String> kHashTableOrderSchema7 = [
 ];
 
 /// סדר ה-hash הנוכחי (סכמה 7).
-const List<String> kHashTableOrder = kHashTableOrderSchema7;
+const List<String> kHashTableOrderSchema8 = [
+  'source',
+  'author',
+  'topic',
+  'pub_place',
+  'pub_date',
+  'connection_type',
+  'generation',
+  'category',
+  'category_closure',
+  'tocText',
+  'book',
+  'book_topic',
+  'book_author',
+  'book_base_text',
+  'book_pub_place',
+  'book_pub_date',
+  'book_generation',
+  'tocEntry',
+  'line',
+  'line_content',
+  'zstd_dict',
+  'line_toc',
+  'line_ref',
+  'line_dh',
+  'link',
+  'link_anchor',
+  'link_range',
+  'link_coverage',
+  'link_suppressed_side',
+  'book_has_links',
+  'book_version',
+  'version_line',
+  'book_acronym',
+  'alt_toc_structure',
+  'alt_toc_entry',
+  'line_alt_toc',
+  'default_commentator',
+  'default_targum',
+  'banner',
+  'book_banner',
+  'book_protection',
+  'line_divine_name',
+  'line_note',
+  'line_note_divine_name',
+  'fixed_page_edition',
+  'fixed_page_dependency',
+  'fixed_page_page',
+  'schema_meta',
+];
+
+const List<String> kHashTableOrder = kHashTableOrderSchema8;
 
 /// סדר ה-hash הקפוא של סכמה-1 (33 טבלאות, ללא `book_base_text`) — משחזר בדיוק
 /// את ה-hash של ארטיפקטי סכמה-1 ההיסטוריים. לעולם אין לערוך.
@@ -366,6 +445,7 @@ const Map<int, List<String>> kHashTableOrderBySchemaVersion = {
   5: kHashTableOrderSchema5,
   6: kHashTableOrderSchema6,
   7: kHashTableOrderSchema7,
+  8: kHashTableOrderSchema8,
 };
 
 /// הסכמה הראשונה שבה שורות כל טבלה נכנסות ל-hash לפי המפתח הראשי שלה, ישר
@@ -375,15 +455,19 @@ const int kPkRowOrderSchemaVersion = 7;
 /// סדר השורות ב-hash של סכמה 7: המפתח הראשי של כל טבלה ב-[kPatchTablesInFkOrder].
 /// סכמה עתידית שתשנה מפתח ראשי חייבת להקפיא כאן עותק.
 final Map<String, List<String>> kHashRowOrderSchema7 = Map.unmodifiable({
-  for (final table in kPatchTablesInFkOrder) table.name: table.primaryKey,
+  for (final table in kPatchTablesInFkOrder)
+    if (!table.name.startsWith('fixed_page_')) table.name: table.primaryKey,
 });
 
 /// סדר השורות הנוכחי (סכמה 7), לצד [kHashTableOrder].
-final Map<String, List<String>> kHashRowOrder = kHashRowOrderSchema7;
+final Map<String, List<String>> kHashRowOrderSchema8 = Map.unmodifiable({
+  for (final table in kPatchTablesInFkOrder) table.name: table.primaryKey,
+});
+final Map<String, List<String>> kHashRowOrder = kHashRowOrderSchema8;
 
 /// סדרי השורות לפי גרסת סכמה, מ-[kPkRowOrderSchemaVersion] ואילך.
 final Map<int, Map<String, List<String>>> kHashRowOrderBySchemaVersion =
-    Map.unmodifiable({7: kHashRowOrderSchema7});
+    Map.unmodifiable({7: kHashRowOrderSchema7, 8: kHashRowOrderSchema8});
 
 /// האם קיים סדר hash לסכמה — כלומר האם אפשר להחיל patch שנוגע בה.
 bool isSupportedSchemaVersion(int schemaVersion) =>

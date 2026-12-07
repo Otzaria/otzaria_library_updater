@@ -52,9 +52,22 @@ final setupSqlSchema7 = <String>[
   'INSERT INTO line_note_divine_name VALUES (2,0,0,529),(1,1,6,677),(1,0,3,439),(2,0,10,579)',
 ];
 
+final setupSqlSchema8 = <String>[
+  for (final sql in setupSqlSchema7)
+    sql.replaceFirst("('db_schema_version','7')", "('db_schema_version','8')"),
+  "CREATE TABLE IF NOT EXISTS fixed_page_edition (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, formatVersion INTEGER NOT NULL CHECK(formatVersion=1), recipeJson TEXT NOT NULL, inputHash TEXT NOT NULL, builtInputHash TEXT)",
+  "CREATE TABLE IF NOT EXISTS fixed_page_dependency (editionId TEXT NOT NULL REFERENCES fixed_page_edition(id) ON DELETE CASCADE, bookId INTEGER NOT NULL REFERENCES book(id) ON DELETE CASCADE, contentHash TEXT NOT NULL, PRIMARY KEY(editionId,bookId))",
+  "CREATE TABLE IF NOT EXISTS fixed_page_page (editionId TEXT NOT NULL REFERENCES fixed_page_edition(id) ON DELETE CASCADE, volume TEXT NOT NULL, page TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK(ordinal>=0), payload TEXT NOT NULL, payloadSha256 TEXT NOT NULL, coverageJson TEXT NOT NULL, PRIMARY KEY(editionId,volume,page))",
+  "INSERT INTO fixed_page_edition VALUES ('rambam','רמב״ם',1,'{\"books\":[10]}','input-a','input-a')",
+  "INSERT INTO fixed_page_dependency VALUES ('rambam',10,'1234')",
+  "INSERT INTO fixed_page_page VALUES ('rambam','תשובה','א',0,'payload-a','hash-a','[]')",
+  "INSERT INTO fixed_page_page VALUES ('rambam','תשובה','ב',1,'payload-b','hash-b','[]')",
+];
+
 void main() {
   _write('test/logical_hash_contract.json', 6, setupSql);
   _write('test/logical_hash_contract_schema_7.json', 7, setupSqlSchema7);
+  _write('test/logical_hash_contract_schema_8.json', 8, setupSqlSchema8);
 }
 
 void _write(String path, int schemaVersion, List<String> setupSql) {

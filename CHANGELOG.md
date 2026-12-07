@@ -202,6 +202,11 @@
 - `toString()` של `PatchApplyException` ו-`PatchDownloadException` הוא ההודעה
   עצמה, בלי קידומת שם המחלקה.
 
+- Support library schema 8 with integrated fixed-page editions, dependencies, pages and reviewed source coverage.
+- Preserve schema 1–7 hash contracts and primary-key row order; patch format remains 4.
+- Verify Kotlin-produced 6→8, 7→8 and 8→8 deltas, including page replacement, reordering and deletion.
+- Coordinate rollout with the schema-8 PR in Otzaria/SeforimLibrary and the reader PR in Otzaria/otzaria. Publish the app reader before distributing schema-8 library releases.
+
 ## 0.8.1
 
 DB מלא מפוצל: כשה-DB המלא גדול ממגבלת ה-2 GiB לנכס ב-GitHub, SeforimLibrary
