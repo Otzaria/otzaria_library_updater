@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:async/async.dart' show StreamGroup;
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:meta/meta.dart';
@@ -231,7 +232,9 @@ class PatchDownloader {
   /// [onExistingBytes] — כמה מהקובץ היה על הדיסק בתחילת הפעולה ואינו עובר
   /// ברשת. נקרא שוב רק כשהבסיס יורד (0 כשהחלקי נמחק); בתים שהגיעו בריצה זו
   /// אינם בסיס, גם אחרי ניסיון חוזר.
-  /// [onVerifyProgress] — קריאת קובץ שכבר על הדיסק לצורך אימות.
+  /// [onVerifyProgress] — קריאת קובץ שכבר על הדיסק לצורך אימות. בהמשך הורדה
+  /// האימות והכתיבה חופפים. כשגם [onProgress] מוגדר, מדווחים על האימות לפני
+  /// בית הרשת הראשון או אחרי האחרון, כדי שמצב התצוגה לא יתחלף בכל גוש.
   /// [onAssembleProgress] — צירוף הטווחים אל היעד אחרי הורדה מפוצלת (בתים
   /// שהועתקו, מתוך מה שיש להעתיק); בדיווח כל ~4MB גם בזמן עבודה ממושכת.
   ///
@@ -447,83 +450,100 @@ class PatchDownloader {
         if (surviving != baseline) setBaseline(surviving);
       }
 
-      // אחרי קטיעה ה-hash מחושב פעם אחת על הקובץ המוגמר, לא על כל partial.
-      var retrying = false;
-      final outcome = await _withNetworkRetry(
-        () async {
-          if (expectedSize != null && offset >= expectedSize) {
-            return (downloaded: offset, digest: null);
-          }
-          if (resumeToken != null) {
-            await _writeSidecar(sidecarPath, resumeToken, storedValidator);
-          }
-          return _streamToFile(
-            url: url,
-            file: file,
-            offset: offset,
-            expectedSize: expectedSize,
-            computeHash: expectedSha256 != null && !retrying,
-            validator: storedValidator,
-            sidecarPath: resumeToken != null ? sidecarPath : null,
-            resumeToken: resumeToken,
-            onProgress: onProgress,
-            onVerifyProgress: onVerifyProgress,
-            onExistingBytes: setBaseline,
-            isCancelled: isCancelled,
-          );
-        },
-        isCancelled: isCancelled,
-        onRetry: () async {
-          retrying = true;
-          if (_partialIsResumable(
-            destPath,
-            sidecarPath,
-            expectedSize,
-            resumeToken,
-          )) {
-            storedValidator = _strongEtag(_readSidecar(sidecarPath)?.etag);
-            offset = await file.length();
-            if (offset < baseline) setBaseline(offset);
-            return;
-          }
-          await _deleteRequired(
-            destPath,
-            messages.deletePartialBeforeRetryFailed,
-          );
-          storedValidator = null;
-          offset = 0;
-          setBaseline(0);
-        },
-      );
-      final downloaded = outcome.downloaded;
-
-      if (expectedSize != null && downloaded != expectedSize) {
-        await _deleteFileQuietlyAsync(destPath);
-        _deleteQuietly(sidecarPath);
-        throw PatchDownloadException(
-          messages.fullDbSizeMismatch(downloaded, expectedSize),
-        );
-      }
-      if (expectedSha256 != null) {
-        final expected = expectedSha256.toLowerCase();
-        final actual =
-            outcome.digest?.toString() ??
-            await _hashFileSha256InIsolate(
-              destPath,
-              isCancelled,
-              onVerifyProgress,
+      while (true) {
+        // אחרי קטיעה ה-hash מחושב פעם אחת על הקובץ המוגמר, לא על כל partial.
+        var retrying = false;
+        final outcome = await _withNetworkRetry(
+          () async {
+            if (expectedSize != null && offset >= expectedSize) {
+              return (downloaded: offset, digest: null);
+            }
+            if (resumeToken != null) {
+              await _writeSidecar(sidecarPath, resumeToken, storedValidator);
+            }
+            return _streamToFile(
+              url: url,
+              file: file,
+              offset: offset,
+              expectedSize: expectedSize,
+              computeHash: expectedSha256 != null && !retrying,
+              validator: storedValidator,
+              sidecarPath: resumeToken != null ? sidecarPath : null,
+              resumeToken: resumeToken,
+              onProgress: onProgress,
+              onVerifyProgress: onVerifyProgress,
+              onExistingBytes: setBaseline,
+              isCancelled: isCancelled,
             );
-        if (actual != expected) {
+          },
+          isCancelled: isCancelled,
+          onRetry: () async {
+            retrying = true;
+            if (_partialIsResumable(
+              destPath,
+              sidecarPath,
+              expectedSize,
+              resumeToken,
+            )) {
+              storedValidator = _strongEtag(_readSidecar(sidecarPath)?.etag);
+              offset = await file.length();
+              if (offset < baseline) setBaseline(offset);
+              return;
+            }
+            await _deleteRequired(
+              destPath,
+              messages.deletePartialBeforeRetryFailed,
+            );
+            storedValidator = null;
+            offset = 0;
+            setBaseline(0);
+          },
+        );
+        final downloaded = outcome.downloaded;
+
+        if (expectedSize != null && downloaded != expectedSize) {
           await _deleteFileQuietlyAsync(destPath);
           _deleteQuietly(sidecarPath);
-          throw PatchDownloadException(messages.fullDbHashMismatch);
+          throw PatchDownloadException(
+            messages.fullDbSizeMismatch(downloaded, expectedSize),
+          );
         }
-        if (resumeToken != null) {
-          await _markVerified(sidecarPath, resumeToken, expected, file);
+        if (expectedSha256 != null) {
+          final expected = expectedSha256.toLowerCase();
+          final actual =
+              outcome.digest?.toString() ??
+              await _hashFileSha256InIsolate(
+                destPath,
+                isCancelled,
+                onVerifyProgress,
+              );
+          if (actual != expected) {
+            if (baseline == 0) {
+              await _deleteFileQuietlyAsync(destPath);
+              _deleteQuietly(sidecarPath);
+              throw PatchDownloadException(messages.fullDbHashMismatch);
+            }
+            // A resumed prefix could be corrupt. Only a transfer that retained
+            // bytes from disk gets a fresh attempt. A clean mismatch is final.
+            _throwIfCancelled(isCancelled);
+            await _deleteRequired(
+              destPath,
+              messages.deletePartialBeforeRetryFailed,
+            );
+            _deleteQuietly(sidecarPath);
+            offset = 0;
+            storedValidator = null;
+            setBaseline(0);
+            continue;
+          }
+          if (resumeToken != null) {
+            await _markVerified(sidecarPath, resumeToken, expected, file);
+          }
         }
+        // ביטול אחרי שכל הבייטים הגיעו — הקובץ שלם ונשמר, אך מאותתים ביטול.
+        _throwIfCancelled(isCancelled);
+        return;
       }
-      // ביטול אחרי שכל הבייטים הגיעו — הקובץ שלם ונשמר, אך מאותתים ביטול.
-      _throwIfCancelled(isCancelled);
     } catch (_) {
       // חלקי נשמר רק אם הוא ניתן-לחידוש; אחרת הריצה הבאה תמחק אותו ממילא.
       if (!adopting &&
@@ -828,10 +848,12 @@ class PatchDownloader {
         resumeToken: resumeToken == null
             ? null
             : '$resumeToken|${part.name}|${part.sha256}',
-        onProgress: (downloaded, total) {
-          onPartProgress?.call(i, downloaded, total);
-          onProgress?.call(base + downloaded, split.size);
-        },
+        onProgress: onPartProgress == null && onProgress == null
+            ? null
+            : (downloaded, total) {
+                onPartProgress?.call(i, downloaded, total);
+                onProgress?.call(base + downloaded, split.size);
+              },
         onVerifyProgress: onVerifyProgress == null
             ? null
             : (verified, _) => onVerifyProgress(base + verified, split.size),
@@ -1120,36 +1142,22 @@ class PatchDownloader {
             break;
           }
 
-          if (computeHash && !prefixHashed && currentOffset > 0) {
-            prefixHashed = true;
-            try {
-              await _hashPrefix(
-                file,
-                currentOffset,
-                hashInput!,
-                isCancelled,
-                onVerifyProgress,
-              );
-            } catch (_) {
-              await _abandonBody(response);
-              hashInput?.close();
-              rethrow;
-            }
-          }
-
+          final hashPrefix = computeHash && !prefixHashed && currentOffset > 0;
           final expectedRoundBytes = range.end - range.start + 1;
           final outcome = await _consumeBody(
             response: response,
             file: file,
             resumeOffset: roundOffset,
             expectedSize: expectedSize,
-            // המד משקף את הגודל הכולל, לא את גודל הסבב הנוכחי.
             overallTotal: expectedSize ?? sessionTotal,
             maxRoundBytes: expectedRoundBytes,
             hashInput: hashInput,
+            hashPrefix: hashPrefix,
+            onVerifyProgress: onVerifyProgress,
             onProgress: onProgress,
             isCancelled: isCancelled,
           );
+          prefixHashed |= hashPrefix;
           downloaded = outcome.downloaded;
 
           // אורך הגוף חייב להיות בדיוק end-start+1 — גם כש-Content-Length חסר.
@@ -1218,6 +1226,65 @@ class PatchDownloader {
     }
   }
 
+  /// Read the existing prefix and the HTTP response concurrently. The caller
+  /// writes each yielded chunk before requesting the next one. Only bytes that
+  /// arrived during the prefix read must be read back from disk. Subsequent
+  /// network bytes feed the same digest directly. The merged subscription
+  /// propagates backpressure and detaches both inputs on any error or cancel.
+  Stream<List<int>> _hashResumedBody({
+    required Stream<List<int>> body,
+    required File file,
+    required int offset,
+    required int roundBytes,
+    required ByteConversionSink hash,
+    required bool showDownloadProgress,
+    void Function(int, int)? onVerifyProgress,
+    bool Function()? isCancelled,
+  }) async* {
+    var written = offset;
+    var verified = 0;
+    final events = StreamGroup.merge([
+      body.map((bytes) => (prefix: false, bytes: bytes)),
+      file.openRead(0, offset).map((bytes) => (prefix: true, bytes: bytes)),
+    ]);
+    await for (final event in events) {
+      _throwIfCancelled(isCancelled);
+      final bytes = event.bytes;
+      if (!event.prefix) {
+        if (written == offset && verified == 0 && bytes.isNotEmpty) {
+          onVerifyProgress?.call(0, offset);
+          _throwIfCancelled(isCancelled);
+        }
+        yield bytes;
+        // A rejected write/overrun cancels at the yield, before counting it.
+        if (verified == offset) hash.add(bytes);
+        written += bytes.length;
+        continue;
+      }
+
+      hash.add(bytes);
+      verified += bytes.length;
+      if (!showDownloadProgress ||
+          written == offset ||
+          written == offset + roundBytes) {
+        onVerifyProgress?.call(verified, offset);
+        _throwIfCancelled(isCancelled);
+      }
+      if (verified == offset && written > offset) {
+        // The network is paused here. No more bytes can join this backlog.
+        await for (final saved in file.openRead(offset, written)) {
+          _throwIfCancelled(isCancelled);
+          hash.add(saved);
+        }
+      }
+    }
+    if (verified != offset) {
+      throw PatchDownloadException(
+        LibraryUpdaterMessages.current.truncatedBody(offset, verified),
+      );
+    }
+  }
+
   /// נוטש את גוף התגובה בלי לרוקן אותו, כדי ששרת שממשיך לשדר לא יזרים את
   /// כל הנכס רק כדי לדווח כשל מקומי.
   Future<void> _abandonBody(http.StreamedResponse response) async {
@@ -1264,6 +1331,8 @@ class PatchDownloader {
     int? overallTotal,
     int? maxRoundBytes,
     ByteConversionSink? hashInput,
+    bool hashPrefix = false,
+    void Function(int, int)? onVerifyProgress,
     void Function(int downloaded, int? total)? onProgress,
     bool Function()? isCancelled,
   }) async {
@@ -1271,9 +1340,9 @@ class PatchDownloader {
     final messages = LibraryUpdaterMessages.current;
 
     // תוכן אחרי כשל כתיבה אינו ודאי — החלקי וקובץ הצד נמחקים לפני הזריקה.
+    var discard = false;
     Never saveFailed(Object error) {
-      _deleteQuietly(file.path);
-      _deleteQuietly(resumeSidecarPath(file.path));
+      discard = true;
       throw PatchDownloadException(messages.saveDownloadedFileFailed('$error'));
     }
 
@@ -1303,14 +1372,25 @@ class PatchDownloader {
       } catch (_) {}
     }
 
+    final network = response.stream.timeout(stallTimeout);
+    final body = hashPrefix
+        ? _hashResumedBody(
+            body: network,
+            file: file,
+            offset: resumeOffset,
+            roundBytes: maxRoundBytes!,
+            hash: hashInput!,
+            showDownloadProgress: onProgress != null,
+            onVerifyProgress: onVerifyProgress,
+            isCancelled: isCancelled,
+          )
+        : network;
     var overrun = false;
     try {
-      await for (final chunk in response.stream.timeout(stallTimeout)) {
+      await for (final chunk in body) {
         _throwIfCancelled(isCancelled);
         if (expectedSize != null && downloaded + chunk.length > expectedSize) {
-          await closeQuietly();
-          _deleteQuietly(file.path);
-          _deleteQuietly(resumeSidecarPath(file.path));
+          discard = true;
           throw PatchDownloadException(
             messages.downloadExceedsExpectedSize(expectedSize),
           );
@@ -1324,26 +1404,29 @@ class PatchDownloader {
         try {
           await output.writeFrom(chunk);
         } catch (error) {
-          await closeQuietly();
           saveFailed(error);
         }
-        hashInput?.add(chunk);
+        if (!hashPrefix) hashInput?.add(chunk);
         downloaded += chunk.length;
         onProgress?.call(downloaded, total);
       }
       // ביטול שהתרחש ב-onProgress של הצ'אנק האחרון.
       _throwIfCancelled(isCancelled);
-    } catch (_) {
+      try {
+        closed = true;
+        await output.close();
+      } catch (error) {
+        saveFailed(error);
+      }
+      return (downloaded: downloaded, overrun: overrun);
+    } finally {
       await closeQuietly();
-      rethrow;
+      // Both the response and any prefix reader have been released by now.
+      if (discard) {
+        _deleteQuietly(file.path);
+        _deleteQuietly(resumeSidecarPath(file.path));
+      }
     }
-    try {
-      closed = true;
-      await output.close();
-    } catch (error) {
-      saveFailed(error);
-    }
-    return (downloaded: downloaded, overrun: overrun);
   }
 
   /// עוקב אחר הפניות ידנית — `package:http` משמיט את `Range` כשהוא עוקב לבד.

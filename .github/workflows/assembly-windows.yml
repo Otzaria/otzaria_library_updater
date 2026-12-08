@@ -24,3 +24,10 @@ jobs:
           -r expanded
       - name: Patch apply with concurrent WAL readers
         run: dart test test/patch_applier_test.dart --name "WAL checkpoint" -r expanded
+      - name: Resumed downloads, prefix verification and write failures
+        run: >-
+          dart test
+          test/patch_downloader_resume_hash_test.dart
+          test/patch_downloader_test.dart
+          test/patch_downloader_write_failure_test.dart
+          -r expanded
