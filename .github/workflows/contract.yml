@@ -50,6 +50,9 @@ jobs:
           repository: ${{ steps.seforim.outputs.repository }}
           ref: ${{ steps.seforim.outputs.ref }}
           path: seforim-library
+          # Only the contract fixtures belong in this Dart package's workspace.
+          sparse-checkout: /generator/common/src/jvmTest/resources/*.json
+          sparse-checkout-cone-mode: false
 
       # נתיב שגוי חייב להיכשל בקול רם, לא להתדלג בשקט בבדיקת ה-Dart
       - name: Verify Kotlin fixture exists
