@@ -2,12 +2,13 @@
 
 ## Unreleased
 
-- `PatchApplier.apply` no longer checkpoints a WAL-mode DB, neither when it
-  commits nor when its connection closes. The flush of the main DB file made
-  open readers on Windows wait for the file size, which froze the app's UI
-  while an update was applied. The changes stay in `-wal`; the consumer runs
-  `wal_checkpoint` (or leaves WAL) before using the DB file's raw bytes.
-  Rollback-journal DBs are not affected.
+- `PatchApplier(deferWalCheckpoint: true)` lets an app keep reading
+  during a WAL update without the apply connection flushing the main DB at
+  commit or close. The caller can close its readers and checkpoint later.
+  Committed changes can remain in `-wal` until then. Before copying the DB
+  file alone, run `PRAGMA wal_checkpoint(TRUNCATE)` on a writable connection
+  and check that `busy` is zero. Existing callers keep SQLite's checkpoint
+  defaults.
 
 - `LibraryDbRecoveryService.beginApply`, `rollback` and `recoverIfNeeded`, and
   `OfflineLibraryDbRecoveryService.beginApply`, use asynchronous file I/O. The

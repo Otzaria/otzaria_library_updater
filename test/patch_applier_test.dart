@@ -2881,42 +2881,98 @@ void main() {
       expect(readOnlyFileUri(r'/data/a\b.db'), 'file:///data/a\\b.db?mode=ro');
     }, testOn: '!windows');
 
-    test('ב-WAL עם קורא פתוח, ה-apply לא כותב לקובץ ה-DB (בלי checkpoint)',
-        () {
-      // מעל 1000 עמודים ב-WAL (סף ה-checkpoint האוטומטי), בשורות מעטות.
-      final big = 'x' * 60000;
-      final base = buildBaseDb(version: 1, sourceRows: [
-        [1, 'a'],
-      ]);
-      final rows = [
-        for (var i = 1; i <= 80; i++) [i, '$big$i'],
-      ];
-      final patch = buildPatchDb(from: 1, to: 2, upsertSource: rows);
-      final expected = buildBaseDb(version: 2, sourceRows: rows);
-      final manifest = _manifest(
-        from: 1,
-        to: 2,
-        fromHash: _hashOf(base),
-        toHash: _hashOf(expected),
-      );
-      final reader = sqlite3.sqlite3.open(base);
-      try {
-        reader.execute('PRAGMA journal_mode = WAL');
-        final before = File(base).readAsBytesSync();
+    group('WAL checkpoint', () {
+      const deferred = PatchApplier(deferWalCheckpoint: true);
 
-        final r =
-            _applier.apply(dbPath: base, patchPath: patch, manifest: manifest);
-
-        expect(r.resultHash, manifest.toContentHash);
-        expect(File(base).readAsBytesSync(), before);
-        expect(File('$base-wal').lengthSync(), greaterThan(0));
-        expect(
-            reader.select('SELECT count(*) AS n FROM source').first['n'], 80);
-        reader.execute('PRAGMA wal_checkpoint(TRUNCATE)');
-      } finally {
-        reader.close();
+      ({String base, String patch, DeltaManifest manifest}) walFixture(
+          List<List> rows) {
+        final base = buildBaseDb(version: 1, sourceRows: [
+          [1, 'a'],
+        ]);
+        final expected = buildBaseDb(version: 2, sourceRows: rows);
+        final patch = buildPatchDb(from: 1, to: 2, upsertSource: rows);
+        final manifest = _manifest(
+          from: 1,
+          to: 2,
+          fromHash: _hashOf(base),
+          toHash: _hashOf(expected),
+        );
+        final setup = sqlite3.sqlite3.open(base);
+        try {
+          // A fixed page size keeps the large update above 1,000 WAL frames.
+          setup.execute('PRAGMA page_size = 4096');
+          setup.execute('VACUUM');
+          expect(setup.select('PRAGMA journal_mode = WAL').single.values.single,
+              'wal');
+        } finally {
+          setup.close();
+        }
+        return (base: base, patch: patch, manifest: manifest);
       }
-      expect(_hashOf(base), manifest.toContentHash);
+
+      test('דחייה עם קורא פתוח ומעל סף ה-checkpoint האוטומטי', () {
+        final big = 'x' * 60000;
+        final f = walFixture([
+          for (var i = 1; i <= 80; i++) [i, '$big$i'],
+        ]);
+        final reader =
+            sqlite3.sqlite3.open(f.base, mode: sqlite3.OpenMode.readOnly);
+        try {
+          int rowCount() =>
+              reader.select('SELECT count(*) FROM source').single.values.single
+                  as int;
+          expect(rowCount(), 1);
+          final before = File(f.base).readAsBytesSync();
+          final result = deferred.apply(
+            dbPath: f.base,
+            patchPath: f.patch,
+            manifest: f.manifest,
+          );
+          expect(result.resultHash, f.manifest.toContentHash);
+          expect(File(f.base).readAsBytesSync(), before);
+          // Each WAL frame has a 24-byte header; the WAL header is 32 bytes.
+          expect(File('${f.base}-wal').lengthSync(),
+              greaterThanOrEqualTo(32 + 1000 * (24 + 4096)));
+          expect(rowCount(), 80);
+        } finally {
+          reader.close();
+        }
+        final writer = sqlite3.sqlite3.open(f.base);
+        try {
+          final checkpoint =
+              writer.select('PRAGMA wal_checkpoint(TRUNCATE)').single;
+          expect(checkpoint['busy'], 0);
+          expect(File('${f.base}-wal').lengthSync(), 0);
+          final copy = File(f.base).copySync('${tmp.path}/checkpointed.db');
+          expect(_hashOf(copy.path), f.manifest.toContentHash);
+        } finally {
+          writer.close();
+        }
+      });
+
+      test('דחייה משאירה את ה-WAL גם כשחיבור ה-apply נסגר אחרון', () {
+        final f = walFixture([
+          [1, 'b'],
+        ]);
+        final before = File(f.base).readAsBytesSync();
+        deferred.apply(
+          dbPath: f.base,
+          patchPath: f.patch,
+          manifest: f.manifest,
+        );
+        expect(File(f.base).readAsBytesSync(), before);
+        expect(File('${f.base}-wal').lengthSync(), greaterThan(0));
+        expect(_hashOf(f.base), f.manifest.toContentHash);
+      });
+
+      test('ברירת המחדל שומרת על checkpoint בסגירת החיבור האחרון', () {
+        final f = walFixture([
+          [1, 'b'],
+        ]);
+        _applier.apply(dbPath: f.base, patchPath: f.patch, manifest: f.manifest);
+        final copy = File(f.base).copySync('${tmp.path}/standalone.db');
+        expect(_hashOf(copy.path), f.manifest.toContentHash);
+      });
     });
 
     test('ה-hash רץ עם temp_store=FILE ו-cache_size של שלב ה-hash', () {
