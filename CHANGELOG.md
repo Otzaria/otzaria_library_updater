@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `PatchApplier(deferWalCheckpoint: true)` lets an app keep reading
+  during a WAL update without the apply connection flushing the main DB at
+  commit or close. The caller can close its readers and checkpoint later.
+  Committed changes can remain in `-wal` until then. Before copying the DB
+  file alone, run `PRAGMA wal_checkpoint(TRUNCATE)` on a writable connection
+  and check that `busy` is zero. Existing callers keep SQLite's checkpoint
+  defaults.
+
 - `LibraryDbRecoveryService.beginApply`, `rollback` and `recoverIfNeeded`, and
   `OfflineLibraryDbRecoveryService.beginApply`, use asynchronous file I/O. The
   recovery marker is still flushed before the DB is renamed, but the write no
