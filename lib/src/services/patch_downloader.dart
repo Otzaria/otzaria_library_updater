@@ -1120,36 +1120,54 @@ class PatchDownloader {
             break;
           }
 
-          if (computeHash && !prefixHashed && currentOffset > 0) {
+          // הגיבוב דורש את התחילית ראשונה, אך קריאתה מהדיסק לא צריכה לחסום את
+          // הרשת: הגוף נכתב בלי גיבוב, התחילית מגובבת במקביל והזנב אחריה.
+          final deferHash = computeHash && !prefixHashed && currentOffset > 0;
+          (Object, StackTrace)? prefixFailure;
+          Future<void>? prefixTask;
+          if (deferHash) {
             prefixHashed = true;
-            try {
-              await _hashPrefix(
-                file,
-                currentOffset,
-                hashInput!,
-                isCancelled,
-                onVerifyProgress,
-              );
-            } catch (_) {
-              await _abandonBody(response);
-              hashInput?.close();
-              rethrow;
-            }
+            prefixTask =
+                _hashPrefix(
+                  file,
+                  currentOffset,
+                  hashInput!,
+                  isCancelled,
+                  onVerifyProgress,
+                ).then<void>(
+                  (_) {},
+                  onError: (Object error, StackTrace stack) {
+                    prefixFailure = (error, stack);
+                  },
+                );
           }
 
           final expectedRoundBytes = range.end - range.start + 1;
-          final outcome = await _consumeBody(
-            response: response,
-            file: file,
-            resumeOffset: roundOffset,
-            expectedSize: expectedSize,
-            // המד משקף את הגודל הכולל, לא את גודל הסבב הנוכחי.
-            overallTotal: expectedSize ?? sessionTotal,
-            maxRoundBytes: expectedRoundBytes,
-            hashInput: hashInput,
-            onProgress: onProgress,
-            isCancelled: isCancelled,
-          );
+          final ({int downloaded, bool overrun}) outcome;
+          try {
+            outcome = await _consumeBody(
+              response: response,
+              file: file,
+              resumeOffset: roundOffset,
+              expectedSize: expectedSize,
+              // המד משקף את הגודל הכולל, לא את גודל הסבב הנוכחי.
+              overallTotal: expectedSize ?? sessionTotal,
+              maxRoundBytes: expectedRoundBytes,
+              hashInput: deferHash ? null : hashInput,
+              onProgress: onProgress,
+              isCancelled: isCancelled,
+            );
+          } catch (_) {
+            // ה-hash משתחרר ב-finally; קודם התחילית חייבת לסיים לקרוא.
+            await prefixTask;
+            rethrow;
+          }
+          await prefixTask;
+          final failure = prefixFailure;
+          if (failure != null) {
+            hashInput?.close();
+            Error.throwWithStackTrace(failure.$1, failure.$2);
+          }
           downloaded = outcome.downloaded;
 
           // אורך הגוף חייב להיות בדיוק end-start+1 — גם כש-Content-Length חסר.
@@ -1170,6 +1188,15 @@ class PatchDownloader {
             _deleteQuietly(file.path);
             restart = true;
             break;
+          }
+          if (deferHash) {
+            await _hashRange(
+              file,
+              roundOffset,
+              downloaded,
+              hashInput!,
+              isCancelled,
+            );
           }
           if (downloaded >= knownTotal) {
             hashInput?.close();
@@ -1215,6 +1242,20 @@ class PatchDownloader {
       hashInput.add(chunk);
       hashed += chunk.length;
       onVerifyProgress?.call(hashed, length);
+    }
+  }
+
+  /// מזרים ל-[hashInput] את הבתים [start, end) של [file].
+  Future<void> _hashRange(
+    File file,
+    int start,
+    int end,
+    FastSha256Sink hashInput,
+    bool Function()? isCancelled,
+  ) async {
+    await for (final chunk in file.openRead(start, end)) {
+      _throwIfCancelled(isCancelled);
+      hashInput.add(chunk);
     }
   }
 

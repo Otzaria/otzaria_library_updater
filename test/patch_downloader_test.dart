@@ -370,6 +370,114 @@ void main() {
       expect(File(dest).readAsBytesSync(), full);
     });
 
+    test('התחילית מאומתת במקביל להמשך ההורדה, לא לפניו', () async {
+      final prefix = Uint8List.fromList(
+        List.generate(4 << 20, (i) => (i * 31) & 0xff),
+      );
+      final tail = Uint8List.fromList(List.generate(1000, (i) => i & 0xff));
+      final whole = Uint8List.fromList([...prefix, ...tail]);
+      final dest = '${tmp.path}/seforim.db.zst';
+      File(dest).writeAsBytesSync(prefix);
+      File('$dest.resume').writeAsStringSync('v-1\n"e1"');
+      final events = <String>[];
+      final body = StreamController<List<int>>(
+        onListen: () => events.add('body'),
+      );
+      final downloader = downloaderThatCaptures(
+        [],
+        handler: (req) async {
+          body.add(tail);
+          unawaited(body.close());
+          return http.StreamedResponse(
+            body.stream,
+            206,
+            contentLength: tail.length,
+            headers: {
+              'content-range':
+                  'bytes ${prefix.length}-${whole.length - 1}/${whole.length}',
+            },
+          );
+        },
+      );
+
+      await downloader.downloadToFile(
+        url: 'https://x/seforim.db.zst',
+        destPath: dest,
+        expectedSize: whole.length,
+        expectedSha256: sha256.convert(whole).toString(),
+        resumeToken: 'v-1',
+        onVerifyProgress: (_, _) => events.add('verify'),
+      );
+
+      expect(events, contains('body'));
+      expect(events.indexOf('body'), lessThan(events.lastIndexOf('verify')));
+      expect(File(dest).readAsBytesSync(), whole);
+    });
+
+    test('תחילית מקבילה ואחריה שני סבבי 206 → sha256 תקין', () async {
+      final dest = '${tmp.path}/seforim.db.zst';
+      File(dest).writeAsBytesSync(part1);
+      File('$dest.resume').writeAsStringSync('v-1\n"e1"');
+      final captured = <http.BaseRequest>[];
+      final downloader = downloaderThatCaptures(
+        captured,
+        handler: (req) async {
+          final first = captured.length == 1;
+          final bytes = first ? full.sublist(15, 25) : full.sublist(25);
+          return http.StreamedResponse(
+            Stream.value(bytes),
+            206,
+            contentLength: bytes.length,
+            headers: {
+              'content-range': first ? 'bytes 15-24/40' : 'bytes 25-39/40',
+            },
+          );
+        },
+      );
+
+      await downloader.downloadToFile(
+        url: 'https://x/seforim.db.zst',
+        destPath: dest,
+        expectedSize: full.length,
+        expectedSha256: fullHash,
+        resumeToken: 'v-1',
+      );
+
+      expect(captured.map((r) => r.headers['Range']), [
+        'bytes=15-',
+        'bytes=25-',
+      ]);
+      expect(File(dest).readAsBytesSync(), full);
+    });
+
+    test('תחילית פגומה במקביל להורדה → נכשל, והקובץ נמחק', () async {
+      final dest = '${tmp.path}/seforim.db.zst';
+      final corrupt = Uint8List.fromList(part1)..[0] ^= 0xff;
+      File(dest).writeAsBytesSync(corrupt);
+      File('$dest.resume').writeAsStringSync('v-1\n"e1"');
+      final downloader = downloaderThatCaptures(
+        [],
+        handler: (req) async => http.StreamedResponse(
+          Stream.value(part2),
+          206,
+          contentLength: part2.length,
+          headers: {'content-range': 'bytes 15-39/40'},
+        ),
+      );
+
+      await expectLater(
+        downloader.downloadToFile(
+          url: 'https://x/seforim.db.zst',
+          destPath: dest,
+          expectedSize: full.length,
+          expectedSha256: fullHash,
+          resumeToken: 'v-1',
+        ),
+        throwsA(isA<PatchDownloadException>()),
+      );
+      expect(File(dest).existsSync(), isFalse);
+    });
+
     test('השרת מחזיר 200 (מתעלם מ-Range) → התחלה מאפס עם קובץ מלא', () async {
       final dest = '${tmp.path}/seforim.db.zst';
       File(dest).writeAsBytesSync(part1);
