@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:seforim_library_updater/seforim_library_updater.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -41,15 +42,30 @@ void main() {
       expect(result.resultHash, manifest.toContentHash);
       final db = sqlite3.open(path, mode: OpenMode.readOnly);
       addTearDown(db.close);
-      expect(db.select('SELECT * FROM fixed_page_edition'), hasLength(1));
-      expect(db.select('SELECT * FROM fixed_page_dependency'), hasLength(1));
-      expect(db.select('SELECT * FROM fixed_page_page'), hasLength(2));
+      expect(db.select('SELECT * FROM fixed_page_edition'), hasLength(2));
+      expect(db.select('SELECT * FROM fixed_page_dependency'), hasLength(2));
+      expect(db.select('SELECT * FROM fixed_page_page'), hasLength(3));
       if (name == '8to8') {
         expect(
           db
               .select('SELECT builtInputHash FROM fixed_page_edition')
-              .single['builtInputHash'],
-          isNull,
+              .map((row) => row['builtInputHash']),
+          everyElement(isNull),
+        );
+        // פורמט 2: העמוד שהוחלף נשמר כמסגרת zstd (BLOB), לא כטקסט.
+        expect(
+          db
+              .select(
+                "SELECT formatVersion FROM fixed_page_edition WHERE id='rambam'",
+              )
+              .single['formatVersion'],
+          2,
+        );
+        expect(
+          db
+              .select("SELECT payload FROM fixed_page_page WHERE page='א'")
+              .single['payload'],
+          isA<Uint8List>(),
         );
       }
     });
