@@ -13,22 +13,26 @@ void main() {
 
   group('kPatchTablesInFkOrder', () {
     test('45 טבלאות, ללא כפילויות', () {
-      expect(kPatchTablesInFkOrder, hasLength(45));
-      expect(fkNames.toSet(), hasLength(45));
+      expect(kPatchTablesInFkOrder, hasLength(48));
+      expect(fkNames.toSet(), hasLength(48));
     });
 
     test('לכל טבלה יש מפתח ראשי לא ריק', () {
       for (final table in kPatchTablesInFkOrder) {
         expect(table.primaryKey, isNotEmpty, reason: table.name);
-        expect(table.primaryKey.toSet(), hasLength(table.primaryKey.length),
-            reason: table.name);
+        expect(
+          table.primaryKey.toSet(),
+          hasLength(table.primaryKey.length),
+          reason: table.name,
+        );
       }
     });
 
     // updatable=false ⇒ upsert עם DO NOTHING; טבלאות junction טהורות בלבד.
     test('טבלאות לא-updatable הן junction עם PK מורכב', () {
-      final junction =
-          kPatchTablesInFkOrder.where((t) => !t.updatable).map((t) => t.name);
+      final junction = kPatchTablesInFkOrder
+          .where((t) => !t.updatable)
+          .map((t) => t.name);
       expect(junction, contains('category_closure'));
       expect(junction, contains('book_author'));
       expect(junction, contains('book_base_text'));
@@ -41,15 +45,23 @@ void main() {
     test('טבלאות ההורים קודמות לילדים בסדר ה-FK', () {
       expect(fkNames.indexOf('book'), lessThan(fkNames.indexOf('line')));
       expect(
-          fkNames.indexOf('author'), lessThan(fkNames.indexOf('book_author')));
+        fkNames.indexOf('author'),
+        lessThan(fkNames.indexOf('book_author')),
+      );
       expect(fkNames.indexOf('link'), lessThan(fkNames.indexOf('link_anchor')));
-      expect(fkNames.indexOf('category'),
-          lessThan(fkNames.indexOf('category_closure')));
-      expect(fkNames.indexOf('alt_toc_structure'),
-          lessThan(fkNames.indexOf('alt_toc_entry')));
+      expect(
+        fkNames.indexOf('category'),
+        lessThan(fkNames.indexOf('category_closure')),
+      );
+      expect(
+        fkNames.indexOf('alt_toc_structure'),
+        lessThan(fkNames.indexOf('alt_toc_entry')),
+      );
       expect(fkNames.indexOf('book'), lessThan(fkNames.indexOf('line_ref')));
-      expect(fkNames.indexOf('link'),
-          lessThan(fkNames.indexOf('link_suppressed_side')));
+      expect(
+        fkNames.indexOf('link'),
+        lessThan(fkNames.indexOf('link_suppressed_side')),
+      );
     });
 
     // `line_dh` נושאת מסכמה 5 את `dhDisplay`, ולכן upsert עליה חייב להיות
@@ -64,7 +76,7 @@ void main() {
 
   group('kHashTableOrder', () {
     test('45 טבלאות, אותה קבוצה כמו סדר ה-FK', () {
-      expect(kHashTableOrder, hasLength(45));
+      expect(kHashTableOrder, hasLength(48));
       expect(kHashTableOrder.toSet(), fkNames.toSet());
     });
 
@@ -123,10 +135,16 @@ void main() {
     });
 
     test('כל סכמה ממופה לקבוע הקפוא שלה', () {
-      expect(
-        kHashTableOrderBySchemaVersion.keys.toList(),
-        [1, 2, 3, 4, 5, 6, 7],
-      );
+      expect(kHashTableOrderBySchemaVersion.keys.toList(), [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+      ]);
       expect(kHashTableOrderBySchemaVersion[1], same(kHashTableOrderSchema1));
       expect(kHashTableOrderBySchemaVersion[2], same(kHashTableOrderSchema2));
       expect(kHashTableOrderBySchemaVersion[3], same(kHashTableOrderSchema3));
@@ -138,12 +156,12 @@ void main() {
     });
 
     test('isSupportedSchemaVersion נתמך ל-1 עד 7', () {
-      for (var schema = 1; schema <= 7; schema++) {
+      for (var schema = 1; schema <= 8; schema++) {
         expect(isSupportedSchemaVersion(schema), isTrue, reason: '$schema');
       }
       // 0 אינה סכמה, ו-8 היא סכמה עתידית שאין לנו סדר hash לה.
       expect(isSupportedSchemaVersion(0), isFalse);
-      expect(isSupportedSchemaVersion(8), isFalse);
+      expect(isSupportedSchemaVersion(9), isFalse);
     });
   });
 
@@ -155,19 +173,25 @@ void main() {
         if (schema < kPkRowOrderSchemaVersion) {
           expect(rows, isNull, reason: '$schema');
         } else {
-          expect(rows!.keys.toSet(),
-              kHashTableOrderBySchemaVersion[schema]!.toSet(),
-              reason: '$schema');
+          expect(
+            rows!.keys.toSet(),
+            kHashTableOrderBySchemaVersion[schema]!.toSet(),
+            reason: '$schema',
+          );
         }
       }
-      expect(() => hashRowOrderForSchemaVersion(8),
-          throwsA(isA<PatchApplyException>()));
+      expect(
+        () => hashRowOrderForSchemaVersion(9),
+        throwsA(isA<PatchApplyException>()),
+      );
     });
 
     test('המפות אינן ניתנות לשינוי', () {
       expect(() => kHashRowOrderSchema7['x'] = ['y'], throwsUnsupportedError);
-      expect(() => kHashRowOrderBySchemaVersion[8] = kHashRowOrderSchema7,
-          throwsUnsupportedError);
+      expect(
+        () => kHashRowOrderBySchemaVersion[8] = kHashRowOrderSchema7,
+        throwsUnsupportedError,
+      );
     });
 
     // patch_tables_contract.json זהה בתים לצד ה-Kotlin: ה-PK שם הוא סדר השורות.
@@ -175,8 +199,8 @@ void main() {
       final contract =
           jsonDecode(File('test/patch_tables_contract.json').readAsStringSync())
               as Map<String, dynamic>;
-      expect(contract['schemaVersion'], 7);
-      expect(kHashRowOrderSchema7, {
+      expect(contract['schemaVersion'], 8);
+      expect(kHashRowOrderSchema8, {
         for (final t in (contract['fkOrder'] as List).cast<Map>())
           t['table'] as String: (t['pk'] as List).cast<String>(),
       });
@@ -188,13 +212,16 @@ void main() {
   group('פורמט ה-patch', () {
     test('הקבועים אינם נגזרים זה מזה', () {
       expect(kSupportedPatchFormatVersion, 4);
-      expect(kSupportedDbSchemaVersion, 7);
+      expect(kSupportedDbSchemaVersion, 8);
     });
 
     test('isSupportedPatchFormatVersion נתמך ל-1 עד 4', () {
       for (var format = 1; format <= 4; format++) {
-        expect(isSupportedPatchFormatVersion(format), isTrue,
-            reason: '$format');
+        expect(
+          isSupportedPatchFormatVersion(format),
+          isTrue,
+          reason: '$format',
+        );
       }
       expect(isSupportedPatchFormatVersion(0), isFalse);
       expect(isSupportedPatchFormatVersion(5), isFalse);

@@ -13,6 +13,7 @@ const _hasher = LogicalContentHasher();
 void main() {
   _oracle('test/logical_hash_contract.json');
   _oracle('test/logical_hash_contract_schema_7.json');
+  _oracle('test/logical_hash_contract_schema_8.json');
 }
 
 void _oracle(String path) {

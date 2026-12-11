@@ -210,6 +210,12 @@
 - `toString()` של `PatchApplyException` ו-`PatchDownloadException` הוא ההודעה
   עצמה, בלי קידומת שם המחלקה.
 
+- Support library schema 8 with integrated fixed-page editions, dependencies, pages and reviewed source coverage.
+- Preserve schema 1–7 hash contracts and primary-key row order; patch format remains 4.
+- Verify Kotlin-produced 6→8, 7→8 and 8→8 deltas, including page replacement, reordering and deletion.
+- Coordinate rollout with the schema-8 PR in Otzaria/SeforimLibrary and the reader PR in Otzaria/otzaria. Publish the app reader before distributing schema-8 library releases.
+- Fixed-page format 2: `fixed_page_edition.formatVersion` accepts 1 or 2, and `fixed_page_page.payload` is declared BLOB. A format 2 page is one Zstd frame of the library line dictionary; format 1 pages stay JSON text. The schema-8 hash fixture and the Kotlin-to-Dart delta test now carry a BLOB page.
+
 ## 0.8.1
 
 DB מלא מפוצל: כשה-DB המלא גדול ממגבלת ה-2 GiB לנכס ב-GitHub, SeforimLibrary

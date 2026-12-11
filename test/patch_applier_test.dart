@@ -2448,7 +2448,7 @@ void main() {
             ..remove('zstd_dict'),
           kHashTableOrderSchema5);
     });
-    test('סכמה-7 → סדר 45 הנוכחי, שש הטבלאות החדשות לפני schema_meta', () {
+    test('סכמה-7 → סדר 45 קפוא, שש הטבלאות לפני schema_meta', () {
       const added = [
         'banner',
         'book_banner',
@@ -2458,13 +2458,15 @@ void main() {
         'line_note_divine_name',
       ];
       expect(hashTableOrderForSchemaVersion(7), same(kHashTableOrderSchema7));
-      expect(kHashTableOrder, same(kHashTableOrderSchema7));
+      expect(kHashTableOrderSchema7, hasLength(45));
       expect(kHashTableOrderSchema7, [
         ...kHashTableOrderSchema6.take(kHashTableOrderSchema6.length - 1),
         ...added,
         'schema_meta',
       ]);
-      final fk = kPatchTablesInFkOrder.map((t) => t.name).toList();
+      final fk = kPatchTablesInFkOrder
+          .where((t) => kHashTableOrderSchema7.contains(t.name))
+          .map((t) => t.name).toList();
       expect(fk.sublist(fk.length - 7), [...added, 'schema_meta']);
       expect(fk.toSet(), kHashTableOrderSchema7.toSet());
       expect({
@@ -2483,7 +2485,7 @@ void main() {
     test('גרסת סכמה לא מוכרת → זורק PatchApplyException', () {
       expect(() => hashTableOrderForSchemaVersion(0),
           throwsA(isA<PatchApplyException>()));
-      expect(() => hashTableOrderForSchemaVersion(8),
+      expect(() => hashTableOrderForSchemaVersion(9),
           throwsA(isA<PatchApplyException>()));
     });
   });
