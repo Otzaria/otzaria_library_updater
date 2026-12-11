@@ -47,6 +47,9 @@ const String kPatchStat1SnapshotTable = 'stat1_snapshot';
 /// `SQLITE_CONSTRAINT` — קוד התוצאה הבסיסי של כל הפרת אילוץ.
 const int _sqliteConstraint = 19;
 
+/// SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE; אין לו קבוע בחבילת sqlite3.
+const int _sqliteDbConfigNoCheckpointOnClose = 1006;
+
 /// URI של SQLite לפתיחת [path] לקריאה בלבד. `file:////host/share` שומר על
 /// נתיב UNC; רק `%`, `?` ו-`#` מקודדים, והיתר עובר כ-UTF-8 כפי שהוא.
 String readOnlyFileUri(String path) {
@@ -248,12 +251,17 @@ class PatchApplier {
   /// זיכרון המיון של טבלה בלי id — ערך גדול מנפח זיכרון בלי להאיץ.
   final int hashCacheSizeKib;
 
+  /// ב-WAL, דוחה את ה-checkpoint האוטומטי של החיבור ב-commit ובסגירה.
+  /// מיועד לצרכן שמנהל בעצמו את ה-checkpoint אחרי סגירת הקוראים.
+  final bool deferWalCheckpoint;
+
   const PatchApplier({
     this.hasher = const LogicalContentHasher(),
     this.supportedPatchFormatVersion = kSupportedPatchFormatVersion,
     this.applyChunkSize = kDefaultApplyChunkSize,
     this.cacheSizeKib = kDefaultApplyCacheSizeKib,
     this.hashCacheSizeKib = kDefaultHashCacheSizeKib,
+    this.deferWalCheckpoint = false,
   })  : assert(supportedPatchFormatVersion >= 1),
         assert(applyChunkSize > 0),
         assert(cacheSizeKib > 0),
@@ -277,6 +285,12 @@ class PatchApplier {
   /// חוזה [apply] עבור צרכנים קיימים: חזרה מוצלחת פירושה שה-DB כולו אומת
   /// לפני ה-commit. צרכן שמפעיל זאת חייב להריץ [verifyTableHashes] על
   /// [PatchApplyResult.deferredTables] אחרי ה-commit.
+  ///
+  /// [deferWalCheckpoint] — ב-WAL, דוחה את ה-checkpoint האוטומטי של החיבור
+  /// ב-commit ובסגירה. מתאים לצרכן שממשיך לקרוא בזמן העדכון. אחרי סגירת
+  /// הקוראים עליו להריץ `PRAGMA wal_checkpoint(TRUNCATE)` בחיבור כתיבה
+  /// ולוודא שעמודת `busy` היא 0 לפני העתקת קובץ ה-DB לבדו.
+  /// ברירת המחדל משאירה את מדיניות ה-checkpoint הרגילה של SQLite.
   PatchApplyResult apply({
     required String dbPath,
     required String patchPath,
@@ -317,6 +331,12 @@ class PatchApplier {
       // אכיפת FK פעילה (כמו צד הייצור). מחוץ ל-transaction — לא ניתן לשינוי
       // בתוך transaction. בתוך ה-transaction מוסיפים defer_foreign_keys.
       db.execute('PRAGMA foreign_keys = ON');
+      // ב-WAL, checkpoint שוטף את קובץ ה-DB, ו-Windows חוסם בינתיים קוראים
+      // פתוחים. לא ב-COMMIT ולא בסגירה: הצרכן מריץ אותו כשהקוראים סגורים.
+      if (deferWalCheckpoint) {
+        db.execute('PRAGMA wal_autocheckpoint = 0');
+        db.config.setIntConfig(_sqliteDbConfigNoCheckpointOnClose, 1);
+      }
       _tuneConnection(db, cacheSizeKib);
 
       // ── preflight: גרסה וסכמה מקומיות ──
