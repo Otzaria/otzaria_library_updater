@@ -86,7 +86,8 @@ export 'src/services/patch_applier.dart'
         hashTableOrderForSchemaVersion,
         hashRowOrderForSchemaVersion,
         kBooksTouchedTables,
-        kDefaultApplyChunkSize;
+        kDefaultApplyChunkSize,
+        kMaxPatchesPerTransaction;
 export 'src/services/patch_downloader.dart'
     show
         PatchDownloader,
