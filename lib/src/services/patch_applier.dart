@@ -44,6 +44,16 @@ const int kDefaultHashCacheSizeKib = 64 * 1024;
 /// שם הטבלה ב-patch שנושאת את `sqlite_stat1` של ה-DB היעד.
 const String kPatchStat1SnapshotTable = 'stat1_snapshot';
 
+/// מספר ה-patches המרבי בשרשרת אחת של [PatchApplier.applyChain]. ברירת המחדל
+/// של SQLite מאפשרת 10 מסדים מצורפים.
+const int kMaxPatchesPerTransaction = 8;
+
+String _chainTooLongMessage(int length, int limit) =>
+    'שרשרת של $length patches חורגת מהמגבלה לטרנזקציה אחת ($limit)';
+
+/// ברירת המחדל של SQLITE_MAX_ATTACHED כשה-build אינו מצהיר עליה.
+const int _sqliteDefaultMaxAttached = 10;
+
 /// `SQLITE_CONSTRAINT` — קוד התוצאה הבסיסי של כל הפרת אילוץ.
 const int _sqliteConstraint = 19;
 
@@ -69,15 +79,17 @@ class _ChunkPlan {
   const _ChunkPlan(this.rows, this.ranges);
 }
 
-/// מונה שורות ה-patch שהוחלו, משותף לשלבי ה-upserts וה-deletes.
+/// מונה שורות ה-patch שהוחלו, משותף לשלבי ה-upserts וה-deletes ולכל צעדי השרשרת.
 class _ApplyProgress {
-  final Map<String, _ChunkPlan> plans;
   final void Function(int rowsDone, int rowsTotal)? _callback;
   final int total;
   int _done = 0;
 
-  _ApplyProgress(this.plans, this._callback)
-      : total = plans.values.fold<int>(0, (a, p) => a + p.rows);
+  _ApplyProgress(Iterable<Map<String, _ChunkPlan>> plans, this._callback)
+    : total = plans.fold<int>(
+        0,
+        (a, m) => m.values.fold<int>(a, (b, p) => b + p.rows),
+      );
 
   void advance(int rows) {
     _done += rows;
@@ -304,14 +316,65 @@ class PatchApplier {
     int? verifyTotalBytesHint,
     Map<String, int>? verifyTableBytesHint,
     bool enablePartialTableVerification = false,
+  }) => applyChain(
+    dbPath: dbPath,
+    steps: [(patchPath: patchPath, manifest: manifest)],
+    verifyFromHash: verifyFromHash,
+    checkForeignKeys: checkForeignKeys,
+    verifyToHash: verifyToHash,
+    onStage: onStage,
+    onVerifyProgress: onVerifyProgress,
+    onApplyProgress: onApplyProgress,
+    verifyTotalBytesHint: verifyTotalBytesHint,
+    verifyTableBytesHint: verifyTableBytesHint,
+    enablePartialTableVerification: enablePartialTableVerification,
+  );
+
+  /// מחיל שרשרת [steps] רציפה של patches בטרנזקציה אחת: אימות `fromContentHash`
+  /// של הצעד הראשון, החלת כל הצעדים לפי הסדר, ואימות `toContentHash` של האחרון
+  /// רק פעם אחת לפני ה-COMMIT. כל כשל באמצע מחזיר את ה-DB כולו למצבו המקורי.
+  ///
+  /// פרמטרי האימות וה-callbacks כמו ב-[apply]; הם מתייחסים לשרשרת כולה
+  /// ([onApplyProgress] מדווח על סך השורות של כל הצעדים). [onStepStart] נקרא
+  /// עם אינדקס הצעד לפני החלתו. באימות חלקי, הטבלאות לאימות הן איחוד הטבלאות
+  /// שנגע בהן כל צעד, והציפיות הן אלה של המניפסט האחרון.
+  ///
+  /// אורך השרשרת מוגבל ל-[kMaxPatchesPerTransaction] (ובפועל גם למגבלת
+  /// ה-ATTACH של ספריית ה-SQLite): כל patch מצורף בשם נפרד עד ה-COMMIT.
+  PatchApplyResult applyChain({
+    required String dbPath,
+    required List<({String patchPath, DeltaManifest manifest})> steps,
+    bool verifyFromHash = true,
+    bool checkForeignKeys = true,
+    bool verifyToHash = true,
+    void Function(String stage)? onStage,
+    void Function(int hashedBytes, int totalBytes)? onVerifyProgress,
+    void Function(int rowsDone, int rowsTotal)? onApplyProgress,
+    void Function(int stepIndex)? onStepStart,
+    int? verifyTotalBytesHint,
+    Map<String, int>? verifyTableBytesHint,
+    bool enablePartialTableVerification = false,
   }) {
-    // ── preflight: שני סדרי ה-hash נפתרים לפני כל פתיחה/כתיבה — גרסת סכמה
-    // לא מוכרת (from או to) זורקת כאן, גם כש-verifyFromHash כבוי.
-    final fromOrder =
-        hashTableOrderForSchemaVersion(manifest.fromSchemaVersion);
-    final toOrder = hashTableOrderForSchemaVersion(manifest.toSchemaVersion);
-    final fromRows = hashRowOrderForSchemaVersion(manifest.fromSchemaVersion);
-    final toRows = hashRowOrderForSchemaVersion(manifest.toSchemaVersion);
+    if (steps.isEmpty) {
+      throw ArgumentError.value(steps, 'steps', 'must not be empty');
+    }
+    if (steps.length > kMaxPatchesPerTransaction) {
+      throw PatchApplyException(
+        _chainTooLongMessage(steps.length, kMaxPatchesPerTransaction),
+      );
+    }
+    final first = steps.first.manifest;
+    final last = steps.last.manifest;
+    // ── preflight: סדרי ה-hash נפתרים לפני כל פתיחה/כתיבה — גרסת סכמה
+    // לא מוכרת בכל צעד זורקת כאן, גם כש-verifyFromHash כבוי.
+    for (final s in steps) {
+      hashTableOrderForSchemaVersion(s.manifest.fromSchemaVersion);
+      hashTableOrderForSchemaVersion(s.manifest.toSchemaVersion);
+    }
+    final fromOrder = hashTableOrderForSchemaVersion(first.fromSchemaVersion);
+    final toOrder = hashTableOrderForSchemaVersion(last.toSchemaVersion);
+    final fromRows = hashRowOrderForSchemaVersion(first.fromSchemaVersion);
+    final toRows = hashRowOrderForSchemaVersion(last.toSchemaVersion);
 
     // סך הבתים למד: ה-hint מריצה קודמת, או גודל הקובץ (הערכת-יתר) שנמדד
     // מחדש לפני כל אימות.
@@ -324,7 +387,7 @@ class PatchApplier {
 
     // uri: true — רק כדי ש-ATTACH יכבד mode=ro; נתיב ה-DB עצמו אינו URI.
     final db = sqlite3.sqlite3.open(dbPath, uri: true);
-    var attached = false;
+    var attachedCount = 0;
     var inTransaction = false;
     try {
       db.execute('PRAGMA busy_timeout = 5000');
@@ -339,22 +402,40 @@ class PatchApplier {
       }
       _tuneConnection(db, cacheSizeKib);
 
-      // ── preflight: גרסה וסכמה מקומיות ──
+      final attachLimit = _maxAttachedDatabases(db);
+      if (steps.length > attachLimit) {
+        throw PatchApplyException(
+          _chainTooLongMessage(steps.length, attachLimit),
+        );
+      }
+
+      // ── preflight: גרסה וסכמה מקומיות (מול הצעד הראשון) ──
       onStage?.call('preflight');
-      final localVersion = _readSchemaMetaInt(db, 'db_version', schema: 'main');
-      final localSchema =
-          _readSchemaMetaInt(db, 'db_schema_version', schema: 'main');
       final messages = LibraryUpdaterMessages.current;
-      if (localVersion != manifest.fromVersion) {
-        throw PatchApplyException(
-          messages.localVersionMismatch(localVersion, manifest.fromVersion),
+      void checkLocalState(DeltaManifest m) {
+        final localVersion = _readSchemaMetaInt(
+          db,
+          'db_version',
+          schema: 'main',
         );
-      }
-      if (localSchema != null && localSchema != manifest.fromSchemaVersion) {
-        throw PatchApplyException(
-          messages.localSchemaMismatch(localSchema, manifest.fromSchemaVersion),
+        final localSchema = _readSchemaMetaInt(
+          db,
+          'db_schema_version',
+          schema: 'main',
         );
+        if (localVersion != m.fromVersion) {
+          throw PatchApplyException(
+            messages.localVersionMismatch(localVersion, m.fromVersion),
+          );
+        }
+        if (localSchema != null && localSchema != m.fromSchemaVersion) {
+          throw PatchApplyException(
+            messages.localSchemaMismatch(localSchema, m.fromSchemaVersion),
+          );
+        }
       }
+
+      checkLocalState(first);
 
       // ── preflight: hash מקומי מול fromContentHash ──
       if (verifyFromHash) {
@@ -369,7 +450,7 @@ class PatchApplier {
           onProgress: verifyProgress,
         );
         _setCacheSize(db, cacheSizeKib);
-        if (localHash != manifest.fromContentHash) {
+        if (localHash != first.fromContentHash) {
           throw PatchApplyException(
             messages.contentHashMismatchNeedsFullDownload,
             hashMismatchStage: PatchHashMismatchStage.fromContentHash,
@@ -377,36 +458,57 @@ class PatchApplier {
         }
       }
 
-      // ── ATTACH (חייב להיות מחוץ ל-transaction) ──
+      // ── ATTACH (חייב להיות מחוץ ל-transaction): שם נפרד לכל patch, כי
+      // DETACH בתוך transaction נכשל על patch שכבר נקרא ──
       onStage?.call('attach');
-      _attachPatch(db, patchPath);
-      attached = true;
-      _assertPatchCompatible(db, manifest);
+      final schemas = [for (var i = 0; i < steps.length; i++) 'patch$i'];
+      for (var i = 0; i < steps.length; i++) {
+        _attachPatch(db, schemas[i], steps[i].patchPath);
+        attachedCount++;
+        _assertPatchCompatible(db, schemas[i], steps[i].manifest);
+      }
 
       final preFk = checkForeignKeys ? _countFkViolations(db) : 0;
 
-      final progress = _ApplyProgress(_planPatchChunks(db), onApplyProgress);
+      final plans = [for (final s in schemas) _planPatchChunks(db, s)];
+      final progress = _ApplyProgress(plans, onApplyProgress);
 
       // ── transaction ──
       db.execute('BEGIN');
       inTransaction = true;
       db.execute('PRAGMA defer_foreign_keys = ON');
 
-      onStage?.call('migrations');
-      final migrations = _runMigrations(db);
+      var migrations = 0;
+      final upserts = <String, int>{};
+      final deletes = <String, int>{};
+      final booksTouched = <int>{};
+      void addCounts(Map<String, int> into, Map<String, int> from) {
+        from.forEach((k, v) => into[k] = (into[k] ?? 0) + v);
+      }
 
-      onStage?.call('upserts');
-      progress.emit();
-      final upserts = _runUpserts(db, progress);
+      for (var i = 0; i < steps.length; i++) {
+        final s = schemas[i];
+        onStepStart?.call(i);
+        // הצעד הראשון כבר נבדק ב-preflight; כאן נבדק שהצעד הקודם הביא את ה-DB
+        // בדיוק לגרסה ולסכמה שהצעד הבא מצפה להן.
+        if (i > 0) checkLocalState(steps[i].manifest);
 
-      // חייב לרוץ אחרי ה-upserts (שורות חדשות כבר ב-main עבור ה-JOINs)
-      // ולפני ה-deletes (שורות שיימחקו עדיין קיימות למיפוי bookId).
-      final booksTouched = _collectBooksTouched(db);
+        onStage?.call('migrations');
+        migrations += _runMigrations(db, s);
 
-      onStage?.call('deletes');
-      final deletes = _runDeletes(db, progress);
+        onStage?.call('upserts');
+        progress.emit();
+        addCounts(upserts, _runUpserts(db, s, plans[i], progress));
 
-      _applyStat1Snapshot(db);
+        // חייב לרוץ אחרי ה-upserts (שורות חדשות כבר ב-main עבור ה-JOINs)
+        // ולפני ה-deletes (שורות שיימחקו עדיין קיימות למיפוי bookId).
+        booksTouched.addAll(_collectBooksTouched(db, s));
+
+        onStage?.call('deletes');
+        addCounts(deletes, _runDeletes(db, s, plans[i], progress));
+
+        _applyStat1Snapshot(db, s);
+      }
 
       if (checkForeignKeys) {
         onStage?.call('foreignKeyCheck');
@@ -428,7 +530,7 @@ class PatchApplier {
         _setCacheSize(db, hashCacheSizeKib);
         // ה-DB *אחרי* apply הוא בסכמת היעד — הסדר נבחר לפי toSchemaVersion.
         final toTables = enablePartialTableVerification
-            ? _tablesToVerify(db, manifest, fromOrder, toOrder)
+            ? _chainTablesToVerify(db, schemas, steps, toOrder)
             : null;
         if (toTables == null) {
           if (verifyProgress != null) refreshTotal();
@@ -438,15 +540,15 @@ class PatchApplier {
             rowOrder: toRows,
             onProgress: verifyProgress,
           );
-          if (actual != manifest.toContentHash) {
+          if (actual != last.toContentHash) {
             throw PatchApplyException(
-              messages.resultHashMismatch(actual, manifest.toContentHash),
+              messages.resultHashMismatch(actual, last.toContentHash),
               hashMismatchStage: PatchHashMismatchStage.toContentHash,
             );
           }
           resultHash = actual;
         } else {
-          final expected = manifest.toTableContentHashes!;
+          final expected = last.toTableContentHashes!;
           if (verifyProgress != null) {
             totalBytes = _hintedTotal(verifyTableBytesHint, toTables);
             if (totalBytes == 0) refreshTotal();
@@ -476,7 +578,7 @@ class PatchApplier {
           ];
           verifyTableBytes = report.tableBytes;
           // אומת לפי טבלאות; ה-hash הכולל הצפוי הוא זה שבמניפסט.
-          resultHash = manifest.toContentHash;
+          resultHash = last.toContentHash;
         }
       }
 
@@ -484,8 +586,10 @@ class PatchApplier {
       db.execute('COMMIT');
       inTransaction = false;
 
-      db.execute('DETACH DATABASE patch');
-      attached = false;
+      for (final s in schemas) {
+        db.execute('DETACH DATABASE $s');
+        attachedCount--;
+      }
 
       return PatchApplyResult(
         migrations: migrations,
@@ -503,15 +607,53 @@ class PatchApplier {
           db.execute('ROLLBACK');
         } catch (_) {}
       }
-      if (attached) {
+      for (var i = 0; i < attachedCount; i++) {
         try {
-          db.execute('DETACH DATABASE patch');
+          db.execute('DETACH DATABASE patch$i');
         } catch (_) {}
       }
       rethrow;
     } finally {
       db.close();
     }
+  }
+
+  /// מגבלת ה-ATTACH בפועל של ספריית ה-SQLite: `MAX_ATTACHED` מ-compile_options,
+  /// או ברירת המחדל של SQLite (10) כשאינה מוצהרת.
+  int _maxAttachedDatabases(sqlite3.Database db) {
+    for (final row in db.select('PRAGMA compile_options')) {
+      final m = RegExp(r'^MAX_ATTACHED=(\d+)$')
+          .firstMatch(row.values.first.toString());
+      if (m != null) return int.parse(m.group(1)!);
+    }
+    return _sqliteDefaultMaxAttached;
+  }
+
+  /// איחוד הטבלאות לאימות חלקי על פני כל צעדי השרשרת, בסדר [toOrder]; null
+  /// כשאחד המניפסטים אינו נושא מפות עקביות (אז מאמתים את ה-DB כולו).
+  List<String>? _chainTablesToVerify(
+    sqlite3.Database db,
+    List<String> schemas,
+    List<({String patchPath, DeltaManifest manifest})> steps,
+    List<String> toOrder,
+  ) {
+    final union = <String>{};
+    for (var i = 0; i < steps.length; i++) {
+      final m = steps[i].manifest;
+      final tables = _tablesToVerify(
+        db,
+        schemas[i],
+        m,
+        hashTableOrderForSchemaVersion(m.fromSchemaVersion),
+        hashTableOrderForSchemaVersion(m.toSchemaVersion),
+      );
+      if (tables == null) return null;
+      union.addAll(tables);
+    }
+    return [
+      for (final t in toOrder)
+        if (union.contains(t)) t,
+    ];
   }
 
   /// מאמת את [tables] ב-DB שב-[dbPath] (חיבור קריאה-בלבד) מול [expected],
@@ -564,8 +706,13 @@ class PatchApplier {
 
   /// רשימת הטבלאות לאימות לפי כלל האימות החלקי, או null כשהמניפסט אינו נושא
   /// מפות עקביות — ואז מאמתים את ה-DB כולו כמו קודם.
-  List<String>? _tablesToVerify(sqlite3.Database db, DeltaManifest manifest,
-      List<String> fromOrder, List<String> toOrder) {
+  List<String>? _tablesToVerify(
+    sqlite3.Database db,
+    String s,
+    DeltaManifest manifest,
+    List<String> fromOrder,
+    List<String> toOrder,
+  ) {
     final from = manifest.fromTableContentHashes;
     final to = manifest.toTableContentHashes;
     if (from == null || to == null) return null;
@@ -576,8 +723,8 @@ class PatchApplier {
       for (final t in toOrder)
         if (t == 'schema_meta' ||
             from[t] != to[t] ||
-            _patchHasRows(db, 'upsert_$t') ||
-            _patchHasRows(db, 'delete_$t'))
+            _patchHasRows(db, s, 'upsert_$t') ||
+            _patchHasRows(db, s, 'delete_$t'))
           t,
     ];
   }
@@ -586,19 +733,19 @@ class PatchApplier {
       keys.length == order.length && keys.toSet().containsAll(order);
 
   /// האם ל-patch יש טבלת [name] עם שורה אחת לפחות.
-  bool _patchHasRows(sqlite3.Database db, String name) {
-    if (!_hasTable(db, 'patch', name)) return false;
-    return db.select('SELECT 1 FROM patch."$name" LIMIT 1').isNotEmpty;
+  bool _patchHasRows(sqlite3.Database db, String s, String name) {
+    if (!_hasTable(db, s, name)) return false;
+    return db.select('SELECT 1 FROM $s."$name" LIMIT 1').isNotEmpty;
   }
 
   /// כשל פתיחה נזרק כ-[PatchApplyException], כדי שהצרכן יציע הורדה מלאה.
   /// ATTACH פותח בעצלות: קובץ שאינו SQLite נכשל רק בקריאה הראשונה.
-  void _attachPatch(sqlite3.Database db, String patchPath) {
+  void _attachPatch(sqlite3.Database db, String s, String patchPath) {
     try {
-      db.execute('ATTACH DATABASE ? AS patch', [readOnlyFileUri(patchPath)]);
-      db.select('SELECT 1 FROM patch.sqlite_master LIMIT 1');
+      db.execute('ATTACH DATABASE ? AS $s', [readOnlyFileUri(patchPath)]);
+      db.select('SELECT 1 FROM $s.sqlite_master LIMIT 1');
     } on sqlite3.SqliteException catch (e) {
-      if (_isAttached(db, 'patch')) db.execute('DETACH DATABASE patch');
+      if (_isAttached(db, s)) db.execute('DETACH DATABASE $s');
       throw PatchApplyException(
         LibraryUpdaterMessages.current.patchOpenFailed(patchPath, e.message),
         cause: e,
@@ -609,9 +756,13 @@ class PatchApplier {
   static bool _isAttached(sqlite3.Database db, String name) => db.select(
       'SELECT 1 FROM pragma_database_list WHERE name = ?', [name]).isNotEmpty;
 
-  void _assertPatchCompatible(sqlite3.Database db, DeltaManifest manifest) {
+  void _assertPatchCompatible(
+    sqlite3.Database db,
+    String s,
+    DeltaManifest manifest,
+  ) {
     // `patch_meta.schema_version` הוא גרסת **פורמט** ה-patch, לא סכמת ה-DB.
-    final schemaVersion = _readPatchMetaInt(db, 'schema_version');
+    final schemaVersion = _readPatchMetaInt(db, s, 'schema_version');
     final messages = LibraryUpdaterMessages.current;
     if (schemaVersion == null) {
       throw PatchApplyException(messages.patchMetaSchemaVersionMissing);
@@ -630,8 +781,8 @@ class PatchApplier {
         messages.patchFormatMismatch(schemaVersion, declaredFormat),
       );
     }
-    final from = _readPatchMetaInt(db, 'from_version');
-    final to = _readPatchMetaInt(db, 'to_version');
+    final from = _readPatchMetaInt(db, s, 'from_version');
+    final to = _readPatchMetaInt(db, s, 'to_version');
     if (from != manifest.fromVersion || to != manifest.toVersion) {
       throw PatchApplyException(
         messages.patchVersionRangeMismatch(
@@ -644,9 +795,10 @@ class PatchApplier {
     }
   }
 
-  int _runMigrations(sqlite3.Database db) {
-    final result =
-        db.select('SELECT sql FROM patch.migrations ORDER BY version ASC');
+  int _runMigrations(sqlite3.Database db, String s) {
+    final result = db.select(
+      'SELECT sql FROM $s.migrations ORDER BY version ASC',
+    );
     var count = 0;
     for (final row in result) {
       db.execute(row['sql'] as String);
@@ -655,12 +807,17 @@ class PatchApplier {
     return count;
   }
 
-  Map<String, int> _runUpserts(sqlite3.Database db, _ApplyProgress progress) {
+  Map<String, int> _runUpserts(
+    sqlite3.Database db,
+    String s,
+    Map<String, _ChunkPlan> plans,
+    _ApplyProgress progress,
+  ) {
     final counts = <String, int>{};
     for (final table in kPatchTablesInFkOrder) {
       final patchTable = 'upsert_${table.name}';
-      if (!_hasTable(db, 'patch', patchTable)) continue;
-      final cols = _patchTableColumns(db, patchTable);
+      if (!_hasTable(db, s, patchTable)) continue;
+      final cols = _patchTableColumns(db, s, patchTable);
       if (cols.isEmpty) continue;
 
       final colsCsv = cols.map((c) => '"$c"').join(',');
@@ -685,12 +842,13 @@ class PatchApplier {
             'ON CONFLICT($pkCsv) DO UPDATE SET $assignments WHERE $changed';
       }
 
-      final head = 'INSERT INTO "${table.name}" ($colsCsv) '
-          'SELECT $colsCsv FROM patch."$patchTable"';
+      final head =
+          'INSERT INTO "${table.name}" ($colsCsv) '
+          'SELECT $colsCsv FROM $s."$patchTable"';
       try {
         counts[table.name] = _runChunked(
           db,
-          plan: progress.plans[patchTable],
+          plan: plans[patchTable],
           progress: progress,
           // תנאי ה-rowid ממלא גם את תפקיד `WHERE true` — בלעדיו ה-parser
           // משייך את ON CONFLICT ל-SELECT ולא ל-INSERT.
@@ -711,23 +869,29 @@ class PatchApplier {
     return counts;
   }
 
-  Map<String, int> _runDeletes(sqlite3.Database db, _ApplyProgress progress) {
+  Map<String, int> _runDeletes(
+    sqlite3.Database db,
+    String s,
+    Map<String, _ChunkPlan> plans,
+    _ApplyProgress progress,
+  ) {
     final counts = <String, int>{};
     for (final table in kPatchTablesInFkOrder.reversed) {
       final patchTable = 'delete_${table.name}';
-      if (!_hasTable(db, 'patch', patchTable)) continue;
+      if (!_hasTable(db, s, patchTable)) continue;
       if (table.primaryKey.isEmpty) continue;
 
       final pkCsv = table.primaryKey.map((c) => '"$c"').join(',');
       final keys =
           table.primaryKey.length == 1 ? '"${table.primaryKey.first}"' : pkCsv;
       final target = table.primaryKey.length == 1 ? keys : '($pkCsv)';
-      String sql(String where) => 'DELETE FROM "${table.name}" WHERE $target '
-          'IN (SELECT $keys FROM patch."$patchTable"$where)';
+      String sql(String where) =>
+          'DELETE FROM "${table.name}" WHERE $target '
+          'IN (SELECT $keys FROM $s."$patchTable"$where)';
 
       counts[table.name] = _runChunked(
         db,
-        plan: progress.plans[patchTable],
+        plan: plans[patchTable],
         progress: progress,
         chunkSql: (range) => sql(' WHERE $range'),
         wholeSql: sql(''),
@@ -764,17 +928,17 @@ class PatchApplier {
 
   /// מתכנן מראש את מנות כל טבלאות ה-patch שיעובדו — אותם תנאי דילוג כמו
   /// ב-[_runUpserts] וב-[_runDeletes]. סכום השורות הוא `rowsTotal` של המד.
-  Map<String, _ChunkPlan> _planPatchChunks(sqlite3.Database db) {
+  Map<String, _ChunkPlan> _planPatchChunks(sqlite3.Database db, String s) {
     final plans = <String, _ChunkPlan>{};
     for (final table in kPatchTablesInFkOrder) {
       final upsertTable = 'upsert_${table.name}';
-      if (_hasTable(db, 'patch', upsertTable) &&
-          _patchTableColumns(db, upsertTable).isNotEmpty) {
-        plans[upsertTable] = _planChunks(db, upsertTable);
+      if (_hasTable(db, s, upsertTable) &&
+          _patchTableColumns(db, s, upsertTable).isNotEmpty) {
+        plans[upsertTable] = _planChunks(db, s, upsertTable);
       }
       final deleteTable = 'delete_${table.name}';
-      if (table.primaryKey.isNotEmpty && _hasTable(db, 'patch', deleteTable)) {
-        plans[deleteTable] = _planChunks(db, deleteTable);
+      if (table.primaryKey.isNotEmpty && _hasTable(db, s, deleteTable)) {
+        plans[deleteTable] = _planChunks(db, s, deleteTable);
       }
     }
     return plans;
@@ -782,14 +946,14 @@ class PatchApplier {
 
   /// גבולות המנות ומספר השורות במעבר יחיד על ה-rowid-ים: כל גבול מדלג
   /// [applyChunkSize] שורות, ורק שארית המנה האחרונה נספרת.
-  _ChunkPlan _planChunks(sqlite3.Database db, String patchTable) {
-    if (!_patchTableHasRowid(db, patchTable)) {
-      final row =
-          db.select('SELECT count(*) AS c FROM patch."$patchTable"').first;
+  _ChunkPlan _planChunks(sqlite3.Database db, String s, String patchTable) {
+    if (!_patchTableHasRowid(db, s, patchTable)) {
+      final row = db.select('SELECT count(*) AS c FROM $s."$patchTable"').first;
       return _ChunkPlan(row['c'] as int, null);
     }
     final bounds = db.select(
-        'SELECT min(rowid) AS lo, max(rowid) AS hi FROM patch."$patchTable"');
+      'SELECT min(rowid) AS lo, max(rowid) AS hi FROM $s."$patchTable"',
+    );
     final maxRowid = bounds.first['hi'];
     if (maxRowid is! int) return const _ChunkPlan(0, []);
 
@@ -797,12 +961,14 @@ class PatchApplier {
     var rows = 0;
     var lo = (bounds.first['lo'] as int) - 1;
     while (true) {
-      final boundary = _chunkBoundary(db, patchTable, lo);
+      final boundary = _chunkBoundary(db, s, patchTable, lo);
       if (boundary == null) {
-        final tail = db.select(
-          'SELECT count(*) AS c FROM patch."$patchTable" WHERE rowid > ?',
-          [lo],
-        ).first['c'] as int;
+        final tail =
+            db.select(
+                  'SELECT count(*) AS c FROM $s."$patchTable" WHERE rowid > ?',
+                  [lo],
+                ).first['c']
+                as int;
         if (tail > 0) ranges.add((lo: lo, hi: maxRowid, rows: tail));
         return _ChunkPlan(rows + tail, ranges);
       }
@@ -814,18 +980,23 @@ class PatchApplier {
 
   /// ה-rowid של השורה ה-[applyChunkSize] אחרי [afterRowid], או null כשנותרו
   /// פחות שורות — סימן שזו המנה האחרונה.
-  int? _chunkBoundary(sqlite3.Database db, String patchTable, int afterRowid) {
+  int? _chunkBoundary(
+    sqlite3.Database db,
+    String s,
+    String patchTable,
+    int afterRowid,
+  ) {
     final rows = db.select(
-      'SELECT rowid AS r FROM patch."$patchTable" WHERE rowid > ? ORDER BY rowid '
+      'SELECT rowid AS r FROM $s."$patchTable" WHERE rowid > ? ORDER BY rowid '
       'LIMIT 1 OFFSET ${applyChunkSize - 1}',
       [afterRowid],
     );
     return rows.isEmpty ? null : rows.first['r'] as int;
   }
 
-  bool _patchTableHasRowid(sqlite3.Database db, String patchTable) {
+  bool _patchTableHasRowid(sqlite3.Database db, String s, String patchTable) {
     try {
-      db.select('SELECT rowid FROM patch."$patchTable" LIMIT 1');
+      db.select('SELECT rowid FROM $s."$patchTable" LIMIT 1');
       return true;
     } catch (_) {
       return false;
@@ -854,15 +1025,17 @@ class PatchApplier {
 
   /// מעתיק את `stat1_snapshot` של ה-patch ל-`sqlite_stat1`, כדי שלקוח דלתא
   /// יקבל את סטטיסטיקות המתכנן של ה-DB המלא. patch בלעדיה משאיר את הקיימות.
-  void _applyStat1Snapshot(sqlite3.Database db) {
-    if (!_hasTable(db, 'patch', kPatchStat1SnapshotTable)) return;
+  void _applyStat1Snapshot(sqlite3.Database db, String s) {
+    if (!_hasTable(db, s, kPatchStat1SnapshotTable)) return;
     // יוצר את sqlite_stat1 כשחסרה; CREATE TABLE על שם sqlite_* אסור.
     if (!_hasTable(db, 'main', 'sqlite_stat1')) {
       db.execute('ANALYZE main.sqlite_schema');
     }
     db.execute('DELETE FROM main.sqlite_stat1');
-    db.execute('INSERT INTO main.sqlite_stat1 (tbl, idx, stat) '
-        'SELECT tbl, idx, stat FROM patch."$kPatchStat1SnapshotTable"');
+    db.execute(
+      'INSERT INTO main.sqlite_stat1 (tbl, idx, stat) '
+      'SELECT tbl, idx, stat FROM $s."$kPatchStat1SnapshotTable"',
+    );
     // stat4 ישנה הייתה סותרת את stat1 שהוחלפה.
     if (_hasTable(db, 'main', 'sqlite_stat4')) {
       db.execute('DELETE FROM main.sqlite_stat4');
@@ -876,13 +1049,16 @@ class PatchApplier {
   /// שיימחקו עדיין בו — וכל מיפוי JOIN דרך main רואה את כולן. המיפוי נשען
   /// רק על עמודות ה-PK של טבלת ה-patch: עמודות אחרות (כמו bookId ב-line)
   /// אינן מובטחות ב-patch שמעדכן רק תת-קבוצה של עמודות.
-  Set<int> _collectBooksTouched(sqlite3.Database db) {
+  Set<int> _collectBooksTouched(sqlite3.Database db, String s) {
     final touched = <int>{};
     // [joins] — טבלאות main שה-SQL עושה אליהן JOIN; אם אחת חסרה (סכמה ישנה
     // או DB חלקי בבדיקות) מדלגים במקום להפיל את ה-apply.
-    void collect(String patchTable, String bookIdSql,
-        {List<String> joins = const []}) {
-      if (!_hasTable(db, 'patch', patchTable)) return;
+    void collect(
+      String patchTable,
+      String bookIdSql, {
+      List<String> joins = const [],
+    }) {
+      if (!_hasTable(db, s, patchTable)) return;
       if (joins.any((t) => !_hasTable(db, 'main', t))) return;
       for (final row in db.select(bookIdSql)) {
         final id = row.values.first;
@@ -890,74 +1066,88 @@ class PatchApplier {
       }
     }
 
-    collect('upsert_book', 'SELECT DISTINCT id FROM patch.upsert_book');
-    collect('delete_book', 'SELECT DISTINCT id FROM patch.delete_book');
+    collect('upsert_book', 'SELECT DISTINCT id FROM $s.upsert_book');
+    collect('delete_book', 'SELECT DISTINCT id FROM $s.delete_book');
 
     for (final op in const ['upsert', 'delete']) {
       collect(
-          '${op}_line',
-          'SELECT DISTINCT l.bookId FROM patch.${op}_line p '
-              'JOIN main.line l ON l.id = p.id',
-          joins: const ['line']);
+        '${op}_line',
+        'SELECT DISTINCT l.bookId FROM $s.${op}_line p '
+            'JOIN main.line l ON l.id = p.id',
+        joins: const ['line'],
+      );
       // סכמה 6: תוכן השורה ב-line_content, באותו id של line.
       collect(
-          '${op}_line_content',
-          'SELECT DISTINCT l.bookId FROM patch.${op}_line_content p '
-              'JOIN main.line l ON l.id = p.id',
-          joins: const ['line']);
+        '${op}_line_content',
+        'SELECT DISTINCT l.bookId FROM $s.${op}_line_content p '
+            'JOIN main.line l ON l.id = p.id',
+        joins: const ['line'],
+      );
       collect(
-          '${op}_tocEntry',
-          'SELECT DISTINCT t.bookId FROM patch.${op}_tocEntry p '
-              'JOIN main.tocEntry t ON t.id = p.id',
-          joins: const ['tocEntry']);
+        '${op}_tocEntry',
+        'SELECT DISTINCT t.bookId FROM $s.${op}_tocEntry p '
+            'JOIN main.tocEntry t ON t.id = p.id',
+        joins: const ['tocEntry'],
+      );
       collect(
-          '${op}_line_note',
-          'SELECT DISTINCT l.bookId FROM patch.${op}_line_note p '
-              'JOIN main.line l ON l.id = p.lineId',
-          joins: const ['line']);
+        '${op}_line_note',
+        'SELECT DISTINCT l.bookId FROM $s.${op}_line_note p '
+            'JOIN main.line l ON l.id = p.lineId',
+        joins: const ['line'],
+      );
       collect(
-          '${op}_line_toc',
-          'SELECT DISTINCT l.bookId FROM patch.${op}_line_toc p '
-              'JOIN main.line l ON l.id = p.lineId',
-          joins: const ['line']);
+        '${op}_line_toc',
+        'SELECT DISTINCT l.bookId FROM $s.${op}_line_toc p '
+            'JOIN main.line l ON l.id = p.lineId',
+        joins: const ['line'],
+      );
       // טקסט TOC משותף בין ספרים — ממופה לכל מי שמפנה אליו, גם דרך alt-TOC
       collect(
-          '${op}_tocText',
-          'SELECT DISTINCT t.bookId FROM patch.${op}_tocText p '
-              'JOIN main.tocEntry t ON t.textId = p.id',
-          joins: const ['tocEntry']);
+        '${op}_tocText',
+        'SELECT DISTINCT t.bookId FROM $s.${op}_tocText p '
+            'JOIN main.tocEntry t ON t.textId = p.id',
+        joins: const ['tocEntry'],
+      );
       collect(
-          '${op}_tocText',
-          'SELECT DISTINCT s.bookId FROM patch.${op}_tocText p '
-              'JOIN main.alt_toc_entry a ON a.textId = p.id '
-              'JOIN main.alt_toc_structure s ON s.id = a.structureId',
-          joins: const ['alt_toc_entry', 'alt_toc_structure']);
+        '${op}_tocText',
+        'SELECT DISTINCT s.bookId FROM $s.${op}_tocText p '
+            'JOIN main.alt_toc_entry a ON a.textId = p.id '
+            'JOIN main.alt_toc_structure s ON s.id = a.structureId',
+        joins: const ['alt_toc_entry', 'alt_toc_structure'],
+      );
       collect(
-          '${op}_alt_toc_structure',
-          'SELECT DISTINCT s.bookId FROM patch.${op}_alt_toc_structure p '
-              'JOIN main.alt_toc_structure s ON s.id = p.id',
-          joins: const ['alt_toc_structure']);
+        '${op}_alt_toc_structure',
+        'SELECT DISTINCT s.bookId FROM $s.${op}_alt_toc_structure p '
+            'JOIN main.alt_toc_structure s ON s.id = p.id',
+        joins: const ['alt_toc_structure'],
+      );
       collect(
-          '${op}_alt_toc_entry',
-          'SELECT DISTINCT s.bookId FROM patch.${op}_alt_toc_entry p '
-              'JOIN main.alt_toc_entry a ON a.id = p.id '
-              'JOIN main.alt_toc_structure s ON s.id = a.structureId',
-          joins: const ['alt_toc_entry', 'alt_toc_structure']);
+        '${op}_alt_toc_entry',
+        'SELECT DISTINCT s.bookId FROM $s.${op}_alt_toc_entry p '
+            'JOIN main.alt_toc_entry a ON a.id = p.id '
+            'JOIN main.alt_toc_structure s ON s.id = a.structureId',
+        joins: const ['alt_toc_entry', 'alt_toc_structure'],
+      );
       collect(
-          '${op}_line_alt_toc',
-          'SELECT DISTINCT l.bookId FROM patch.${op}_line_alt_toc p '
-              'JOIN main.line l ON l.id = p.lineId',
-          joins: const ['line']);
+        '${op}_line_alt_toc',
+        'SELECT DISTINCT l.bookId FROM $s.${op}_line_alt_toc p '
+            'JOIN main.line l ON l.id = p.lineId',
+        joins: const ['line'],
+      );
       // כאן bookId הוא חלק מה-PK — מובטח בשורות ה-patch, אפשר לקרוא ישירות
       for (final t in const ['book_author', 'book_topic', 'book_acronym']) {
-        collect('${op}_$t', 'SELECT DISTINCT bookId FROM patch.${op}_$t');
+        collect('${op}_$t', 'SELECT DISTINCT bookId FROM $s.${op}_$t');
       }
       // book_base_text — שני הצדדים (bookId וגם baseBookId) הם מזהי ספרים
       // שחלק מה-PK, ושינוי בכל אחד מהם נוגע לספר המתאים.
-      collect('${op}_book_base_text',
-          'SELECT DISTINCT bookId FROM patch.${op}_book_base_text');
-      collect('${op}_book_base_text',
-          'SELECT DISTINCT baseBookId FROM patch.${op}_book_base_text');
+      collect(
+        '${op}_book_base_text',
+        'SELECT DISTINCT bookId FROM $s.${op}_book_base_text',
+      );
+      collect(
+        '${op}_book_base_text',
+        'SELECT DISTINCT baseBookId FROM $s.${op}_book_base_text',
+      );
     }
     return touched;
   }
@@ -975,15 +1165,15 @@ class PatchApplier {
     return result.isNotEmpty;
   }
 
-  List<String> _patchTableColumns(sqlite3.Database db, String name) {
-    final result = db.select('PRAGMA patch.table_info("$name")');
+  List<String> _patchTableColumns(sqlite3.Database db, String s, String name) {
+    final result = db.select('PRAGMA $s.table_info("$name")');
     return result.map((r) => r['name'] as String).toList();
   }
 
-  int? _readPatchMetaInt(sqlite3.Database db, String key) {
+  int? _readPatchMetaInt(sqlite3.Database db, String s, String key) {
     try {
       final result = db.select(
-        'SELECT value FROM patch.patch_meta WHERE key = ? LIMIT 1',
+        'SELECT value FROM $s.patch_meta WHERE key = ? LIMIT 1',
         [key],
       );
       if (result.isEmpty) return null;
