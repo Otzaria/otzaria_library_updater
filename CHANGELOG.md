@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `PatchApplyResult.booksTouched` no longer lists a book whose `upsert_book`
+  row changes only display-only columns (`kBookDisplayOnlyColumns`:
+  `orderIndex`, `leadsShelf`). These columns set the library tree's order and
+  are not in the search index, so the app no longer re-indexes a large base
+  book when only its shelf position changes. A new book, or a change in any
+  other column, still counts.
+
 - `PatchApplier(deferWalCheckpoint: true)` lets an app keep reading
   during a WAL update without the apply connection flushing the main DB at
   commit or close. The caller can close its readers and checkpoint later.
