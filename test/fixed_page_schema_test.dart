@@ -55,11 +55,11 @@ void main() {
       );
       final frame = Uint8List.fromList([0x28, 0xB5, 0x2F, 0xFD, 0x00, 0xFF]);
       db.execute(
-        "INSERT INTO fixed_page_page VALUES ('e','v','א',0,'[]',?,'h')",
+        "INSERT INTO fixed_page_page VALUES ('e','v','א',0,'[]','h',?)",
         [frame],
       );
       db.execute(
-        "INSERT INTO fixed_page_page VALUES ('e','v','ב',1,'[]','{}','h')",
+        "INSERT INTO fixed_page_page VALUES ('e','v','ב',1,'[]','h','{}')",
       );
       expect(
         db
@@ -80,7 +80,7 @@ void main() {
           "INSERT INTO fixed_page_edition VALUES ('e','t',2,'{}','i','i')",
         );
         db.execute(
-          "INSERT INTO fixed_page_page VALUES ('e','v','א',0,'[]',?,'h')",
+          "INSERT INTO fixed_page_page VALUES ('e','v','א',0,'[]','h',?)",
           [payload],
         );
         return const LogicalContentHasher().compute(
@@ -125,26 +125,31 @@ void main() {
     });
   });
   group('צורת הדף: סדר עמודות ו-fixed_page_source_book', () {
-    test('coverageJson לפני payload, וטבלת ספרי המקור WITHOUT ROWID', () {
-      final db = _open();
-      addTearDown(db.close);
-      final columns = [
-        for (final row in db.select('PRAGMA table_info(fixed_page_page)'))
-          row['name'] as String,
-      ];
-      expect(
-        columns.indexOf('coverageJson'),
-        lessThan(columns.indexOf('payload')),
-      );
-      final sql =
-          db
-                  .select(
-                    "SELECT sql FROM sqlite_master WHERE name='fixed_page_source_book'",
-                  )
-                  .single['sql']
-              as String;
-      expect(sql, endsWith('WITHOUT ROWID'));
-    });
+    test(
+      'coverageJson לפני payload ו-payload אחרון, וטבלת ספרי המקור WITHOUT ROWID',
+      () {
+        final db = _open();
+        addTearDown(db.close);
+        final columns = [
+          for (final row in db.select('PRAGMA table_info(fixed_page_page)'))
+            row['name'] as String,
+        ];
+        expect(
+          columns.indexOf('coverageJson'),
+          lessThan(columns.indexOf('payload')),
+        );
+        // ה-BLOB אחרון: קריאת שאר העמודות לא עוברת בדפי ה-overflow שלו.
+        expect(columns.last, 'payload');
+        final sql =
+            db
+                    .select(
+                      "SELECT sql FROM sqlite_master WHERE name='fixed_page_source_book'",
+                    )
+                    .single['sql']
+                as String;
+        expect(sql, endsWith('WITHOUT ROWID'));
+      },
+    );
 
     // סכמה 8 → 8: עמודים מוחלפים, ספרי מקור נוספים ונמחקים, בלי אינדוקס מחדש.
     test('patch של צורת הדף בלבד מוחל ואינו מסמן אינדוקס מחדש', () {
@@ -186,11 +191,11 @@ void main() {
 
       final base = build('base', 1, [
         "INSERT INTO fixed_page_source_book VALUES ('e',1),('e',2)",
-        "INSERT INTO fixed_page_page VALUES ('e','v','א',0,'[]',X'01','h1')",
+        "INSERT INTO fixed_page_page VALUES ('e','v','א',0,'[]','h1',X'01')",
       ]);
       final expected = build('expected', 2, [
         "INSERT INTO fixed_page_source_book VALUES ('e',1),('e',3)",
-        "INSERT INTO fixed_page_page VALUES ('e','v','א',0,'[1]',X'0102','h2')",
+        "INSERT INTO fixed_page_page VALUES ('e','v','א',0,'[1]','h2',X'0102')",
       ]);
 
       final patch = '${tmp.path}/patch.db';
@@ -219,12 +224,12 @@ void main() {
       pdb.execute("INSERT INTO delete_fixed_page_source_book VALUES ('e',2)");
       pdb.execute(
         'CREATE TABLE upsert_fixed_page_page (editionId TEXT, volume TEXT, '
-        'page TEXT, ordinal INTEGER, coverageJson TEXT, payload BLOB, '
-        'payloadSha256 TEXT, PRIMARY KEY(editionId,volume,page))',
+        'page TEXT, ordinal INTEGER, coverageJson TEXT, payloadSha256 TEXT, '
+        'payload BLOB, PRIMARY KEY(editionId,volume,page))',
       );
       pdb.execute(
         "INSERT INTO upsert_fixed_page_page VALUES "
-        "('e','v','א',0,'[1]',X'0102','h2')",
+        "('e','v','א',0,'[1]','h2',X'0102')",
       );
       pdb.close();
 

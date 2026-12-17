@@ -53,6 +53,8 @@ void main() {
         pageColumns.indexOf('coverageJson'),
         lessThan(pageColumns.indexOf('payload')),
       );
+      // ה-BLOB אחרון: קריאת שאר העמודות לא עוברת בדפי ה-overflow שלו.
+      expect(pageColumns.last, 'payload');
       expect(
         db.select(
           "SELECT 1 FROM sqlite_master WHERE name='fixed_page_source_book'",
