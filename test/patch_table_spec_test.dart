@@ -12,9 +12,9 @@ void main() {
   final fkNames = kPatchTablesInFkOrder.map((t) => t.name).toList();
 
   group('kPatchTablesInFkOrder', () {
-    test('45 טבלאות, ללא כפילויות', () {
-      expect(kPatchTablesInFkOrder, hasLength(48));
-      expect(fkNames.toSet(), hasLength(48));
+    test('49 טבלאות, ללא כפילויות', () {
+      expect(kPatchTablesInFkOrder, hasLength(49));
+      expect(fkNames.toSet(), hasLength(49));
     });
 
     test('לכל טבלה יש מפתח ראשי לא ריק', () {
@@ -75,8 +75,8 @@ void main() {
   });
 
   group('kHashTableOrder', () {
-    test('45 טבלאות, אותה קבוצה כמו סדר ה-FK', () {
-      expect(kHashTableOrder, hasLength(48));
+    test('49 טבלאות, אותה קבוצה כמו סדר ה-FK', () {
+      expect(kHashTableOrder, hasLength(49));
       expect(kHashTableOrder.toSet(), fkNames.toSet());
     });
 

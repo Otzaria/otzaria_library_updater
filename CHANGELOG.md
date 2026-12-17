@@ -222,6 +222,8 @@
 - Verify Kotlin-produced 6→8, 7→8 and 8→8 deltas, including page replacement, reordering and deletion.
 - Coordinate rollout with the schema-8 PR in Otzaria/SeforimLibrary and the reader PR in Otzaria/otzaria. Publish the app reader before distributing schema-8 library releases.
 - Fixed-page format 2: `fixed_page_edition.formatVersion` accepts 1 or 2, and `fixed_page_page.payload` is declared BLOB. A format 2 page is one Zstd frame of the library line dictionary; format 1 pages stay JSON text. The schema-8 hash fixture and the Kotlin-to-Dart delta test now carry a BLOB page.
+- Schema 8 adds `fixed_page_source_book(editionId, bookId)`, a pure junction (`updatable: false`) hashed by its primary key after `fixed_page_dependency`. In `fixed_page_page`, `coverageJson` now precedes `payload`; the logical hash sorts columns, so existing page hashes are unchanged.
+- `PatchApplyResult.hasChangesOutsideBooksTouched` ignores the `fixed_page_*` tables: rebuilding an edition's pages no longer forces the app to re-index the whole library.
 
 ## 0.8.1
 

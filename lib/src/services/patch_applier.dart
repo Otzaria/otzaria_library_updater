@@ -125,8 +125,9 @@ class PatchApplyResult {
   final Map<String, int> verifyTableBytes;
 
   /// האם ה-patch שינה טבלאות שאינן מכוסות ב-[booksTouched] (מלבד schema_meta,
-  /// שמתעדכן בכל patch, ו-line_ref/line_dh וטבלאות התצוגה של סכמה 7,
-  /// שאינן תוכן חיפוש — ראו [kBooksTouchedTables]). כש-true, צרכן שהאינדקס שלו תלוי בטבלאות האלה
+  /// שמתעדכן בכל patch, ו-line_ref/line_dh, טבלאות התצוגה של סכמה 7 וטבלאות
+  /// צורת הדף של סכמה 8, שאינן תוכן חיפוש — ראו [kBooksTouchedTables]).
+  /// כש-true, צרכן שהאינדקס שלו תלוי בטבלאות האלה
   /// צריך רענון מלא — אין דרך לגזור מהן מזהי ספרים מדויקים.
   bool get hasChangesOutsideBooksTouched {
     const ignored = {
@@ -139,9 +140,11 @@ class PatchApplyResult {
       'line_divine_name',
       'line_note_divine_name',
     };
+    // עמודי צורת הדף אינם תוכן חיפוש: בנייה מחדש של מהדורה לא מאנדקסת הכול.
     bool changed(MapEntry<String, int> e) =>
         e.value > 0 &&
         !ignored.contains(e.key) &&
+        !e.key.startsWith('fixed_page_') &&
         !kBooksTouchedTables.contains(e.key);
     return upserts.entries.any(changed) || deletes.entries.any(changed);
   }
