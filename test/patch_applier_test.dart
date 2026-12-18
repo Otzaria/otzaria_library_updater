@@ -398,6 +398,87 @@ void main() {
       expect(result.hasChangesOutsideBooksTouched, isFalse);
     });
 
+    test('booksTouched מתעלם משינוי שמוגבל לעמודות תצוגה של book', () {
+      final base = buildBaseDb(version: 1, sourceRows: []);
+      final bdb = sqlite3.sqlite3.open(base);
+      bdb.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT, '
+          'orderIndex INTEGER NOT NULL DEFAULT 999, '
+          'leadsShelf INTEGER NOT NULL DEFAULT 0)');
+      bdb.execute("INSERT INTO book VALUES (1,'א',999,0),(2,'ב',999,0),"
+          "(3,'ג',999,0),(5,'ה',999,0)");
+      bdb.close();
+
+      final patch = buildPatchDb(from: 1, to: 2);
+      final pdb = sqlite3.sqlite3.open(patch);
+      pdb.execute('CREATE TABLE upsert_book (id INTEGER PRIMARY KEY, '
+          'title TEXT, orderIndex INTEGER, leadsShelf INTEGER)');
+      // 1: leadsShelf בלבד; 2: orderIndex בלבד; 3: גם כותרת; 4: ספר חדש;
+      // 5: שורה זהה (ה-upsert לא כותב אותה).
+      pdb.execute("INSERT INTO upsert_book VALUES (1,'א',999,1),(2,'ב',5,0),"
+          "(3,'ג-חדש',999,1),(4,'ד',999,0),(5,'ה',999,0)");
+      pdb.close();
+
+      final expected = buildBaseDb(version: 2, sourceRows: []);
+      final edb = sqlite3.sqlite3.open(expected);
+      edb.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT, '
+          'orderIndex INTEGER NOT NULL DEFAULT 999, '
+          'leadsShelf INTEGER NOT NULL DEFAULT 0)');
+      edb.execute("INSERT INTO book VALUES (1,'א',999,1),(2,'ב',5,0),"
+          "(3,'ג-חדש',999,1),(4,'ד',999,0),(5,'ה',999,0)");
+      edb.close();
+
+      final result = _applier.apply(
+        dbPath: base,
+        patchPath: patch,
+        manifest: _manifest(
+          from: 1,
+          to: 2,
+          fromHash: _hashOf(base),
+          toHash: _hashOf(expected),
+        ),
+      );
+      expect(result.upserts['book'], 4);
+      expect(result.booksTouched, {3, 4});
+      expect(result.hasChangesOutsideBooksTouched, isFalse);
+    });
+
+    test('booksTouched: ADD COLUMN של leadsShelf (סכמה 8) אינו מאנדקס מחדש', () {
+      final base = buildBaseDb(version: 1, sourceRows: []);
+      final bdb = sqlite3.sqlite3.open(base);
+      bdb.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT)');
+      bdb.execute("INSERT INTO book VALUES (1,'א'),(2,'ב')");
+      bdb.close();
+
+      final patch = buildPatchDb(from: 1, to: 2, migrations: const [
+        'ALTER TABLE "book" ADD COLUMN "leadsShelf" INTEGER NOT NULL DEFAULT 0',
+      ]);
+      final pdb = sqlite3.sqlite3.open(patch);
+      pdb.execute('CREATE TABLE upsert_book (id INTEGER PRIMARY KEY, '
+          'title TEXT, leadsShelf INTEGER)');
+      pdb.execute("INSERT INTO upsert_book VALUES (1,'א',1)");
+      pdb.close();
+
+      final expected = buildBaseDb(version: 2, sourceRows: []);
+      final edb = sqlite3.sqlite3.open(expected);
+      edb.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT, '
+          'leadsShelf INTEGER NOT NULL DEFAULT 0)');
+      edb.execute("INSERT INTO book VALUES (1,'א',1),(2,'ב',0)");
+      edb.close();
+
+      final result = _applier.apply(
+        dbPath: base,
+        patchPath: patch,
+        manifest: _manifest(
+          from: 1,
+          to: 2,
+          fromHash: _hashOf(base),
+          toHash: _hashOf(expected),
+        ),
+      );
+      expect(result.migrations, 1);
+      expect(result.booksTouched, isEmpty);
+    });
+
     test('booksTouched ממפה שינוי תוכן בלבד ב-line_content (סכמה 6)', () {
       void createTables(sqlite3.Database db) {
         db.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT)');
@@ -2448,7 +2529,7 @@ void main() {
             ..remove('zstd_dict'),
           kHashTableOrderSchema5);
     });
-    test('סכמה-7 → סדר 45 הנוכחי, שש הטבלאות החדשות לפני schema_meta', () {
+    test('סכמה-7 → סדר 45 קפוא, שש הטבלאות לפני schema_meta', () {
       const added = [
         'banner',
         'book_banner',
@@ -2458,13 +2539,15 @@ void main() {
         'line_note_divine_name',
       ];
       expect(hashTableOrderForSchemaVersion(7), same(kHashTableOrderSchema7));
-      expect(kHashTableOrder, same(kHashTableOrderSchema7));
+      expect(kHashTableOrderSchema7, hasLength(45));
       expect(kHashTableOrderSchema7, [
         ...kHashTableOrderSchema6.take(kHashTableOrderSchema6.length - 1),
         ...added,
         'schema_meta',
       ]);
-      final fk = kPatchTablesInFkOrder.map((t) => t.name).toList();
+      final fk = kPatchTablesInFkOrder
+          .where((t) => kHashTableOrderSchema7.contains(t.name))
+          .map((t) => t.name).toList();
       expect(fk.sublist(fk.length - 7), [...added, 'schema_meta']);
       expect(fk.toSet(), kHashTableOrderSchema7.toSet());
       expect({
@@ -2483,7 +2566,7 @@ void main() {
     test('גרסת סכמה לא מוכרת → זורק PatchApplyException', () {
       expect(() => hashTableOrderForSchemaVersion(0),
           throwsA(isA<PatchApplyException>()));
-      expect(() => hashTableOrderForSchemaVersion(8),
+      expect(() => hashTableOrderForSchemaVersion(9),
           throwsA(isA<PatchApplyException>()));
     });
   });

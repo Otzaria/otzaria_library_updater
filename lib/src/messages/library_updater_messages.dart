@@ -195,10 +195,34 @@ abstract interface class LibraryMirrorPruningMessages {
   String exportSkippingUnpickedPatches(int fileCount);
 }
 
+/// Optional chain diagnostics without changing existing message implementers.
+abstract interface class PatchChainMessages {
+  String chainTooLong(int length, int limit);
+  String chainDiscontinuous(int stepIndex);
+}
+
+extension PatchChainMessageProvider on LibraryUpdaterMessages {
+  PatchChainMessages get patchChainMessages {
+    final provider = this;
+    return provider is PatchChainMessages
+        ? provider as PatchChainMessages
+        : const HebrewLibraryUpdaterMessages();
+  }
+}
+
 /// המלל העברי — ברירת המחדל של [LibraryUpdaterMessages.current].
 class HebrewLibraryUpdaterMessages extends LibraryUpdaterMessages
-    implements LibraryMirrorPruningMessages {
+    implements LibraryMirrorPruningMessages, PatchChainMessages {
   const HebrewLibraryUpdaterMessages();
+
+  @override
+  String chainTooLong(int length, int limit) =>
+      'שרשרת של $length patches חורגת מהמגבלה לטרנזקציה אחת ($limit)';
+
+  @override
+  String chainDiscontinuous(int stepIndex) =>
+      'שרשרת העדכונים אינה רציפה לפני צעד ${stepIndex + 1}: '
+      'הגרסה, הסכמה או חתימת התוכן אינן תואמות לצעד הקודם';
 
   @override
   String megabytes(String amount) => '$amount מ״ב';

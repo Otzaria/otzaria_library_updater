@@ -18,8 +18,10 @@ String canonicalContract(
   for (var i = 0; i < fkOrder.length; i++) {
     final t = fkOrder[i];
     final pk = t.primaryKey.map((c) => '"$c"').join(', ');
-    b.write('    { "table": "${t.name}", "pk": [$pk], '
-        '"updatable": ${t.updatable} }');
+    b.write(
+      '    { "table": "${t.name}", "pk": [$pk], '
+      '"updatable": ${t.updatable} }',
+    );
     if (i != fkOrder.length - 1) b.write(',');
     b.write('\n');
   }
@@ -42,19 +44,23 @@ void main() {
     // ה-fixture מתאר את החוזה הנוכחי (סכמה 7): hashOrder = 45 הטבלאות.
     // הסדרים הקפואים של סכמות 1–6 הם היסטוריה — לא נכנסים ל-fixture.
     test('הסריאליזציה הקנונית תואמת ל-fixture המקומי', () {
-      final expected =
-          File(fixturePath).readAsStringSync().replaceAll('\r\n', '\n');
+      final expected = File(
+        fixturePath,
+      ).readAsStringSync().replaceAll('\r\n', '\n');
       final actual = canonicalContract(
         kPatchTablesInFkOrder,
         kHashTableOrder,
         kSupportedDbSchemaVersion,
       );
-      expect(actual, expected,
-          reason: 'הרשימות סטו מה-fixture — הרץ מחדש את מחולל החוזה');
+      expect(
+        actual,
+        expected,
+        reason: 'הרשימות סטו מה-fixture — הרץ מחדש את מחולל החוזה',
+      );
     });
 
     test('יכולות DB ופורמט artifact מפורשות ונפרדות', () {
-      expect(kSupportedDbSchemaVersion, 7);
+      expect(kSupportedDbSchemaVersion, 8);
       expect(kSupportedPatchFormatVersion, 4);
       expect(
         const PatchApplier().supportedPatchFormatVersion,
@@ -70,16 +76,21 @@ void main() {
         markTestSkipped('הגדר SEFORIM_LIBRARY_REPO להשוואה מול צד ה-Kotlin');
         return;
       }
-      final kotlinFixture = File('$repo/generator/common/src/jvmTest/'
-          'resources/patch_tables_contract.json');
+      final kotlinFixture = File(
+        '$repo/generator/common/src/jvmTest/'
+        'resources/patch_tables_contract.json',
+      );
       if (!kotlinFixture.existsSync()) {
         markTestSkipped('fixture של Kotlin לא נמצא ב-$repo');
         return;
       }
       final local = File(fixturePath).readAsBytesSync();
       final remote = kotlinFixture.readAsBytesSync();
-      expect(remote, local,
-          reason: 'שני עותקי ה-fixture חייבים להיות זהים בתים');
+      expect(
+        remote,
+        local,
+        reason: 'שני עותקי ה-fixture חייבים להיות זהים בתים',
+      );
     });
   });
 }
