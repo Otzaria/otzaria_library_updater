@@ -32,6 +32,10 @@ const Set<String> kBooksTouchedTables = {
   'book_acronym',
 };
 
+/// עמודות book שמשפיעות רק על סידור העץ ולא על אינדקס החיפוש: ספר ששורת ה-upsert
+/// שלו שונה רק בהן אינו נכנס ל-[PatchApplyResult.booksTouched] (אחרת ייאונדקס מחדש).
+const Set<String> kBookDisplayOnlyColumns = {'orderIndex', 'leadsShelf'};
+
 /// גודל מנת ה-upsert/delete בשורות. ראו [PatchApplier.applyChunkSize].
 const int kDefaultApplyChunkSize = 50000;
 
@@ -132,10 +136,8 @@ class PatchApplyResult {
   /// מספר הבתים שהוזרמו ל-SHA לכל טבלה שאומתה — רמז התקדמות לריצה הבאה.
   final Map<String, int> verifyTableBytes;
 
-  /// האם ה-patch שינה טבלאות שאינן מכוסות ב-[booksTouched] (מלבד schema_meta,
-  /// שמתעדכן בכל patch, ו-line_ref/line_dh וטבלאות התצוגה של סכמה 7,
-  /// שאינן תוכן חיפוש — ראו [kBooksTouchedTables]). כש-true, צרכן שהאינדקס שלו תלוי בטבלאות האלה
-  /// צריך רענון מלא — אין דרך לגזור מהן מזהי ספרים מדויקים.
+  /// האם ה-patch שינה טבלאות שאינן ב-[booksTouched] ואינן פטורות (תצוגה, צורת הדף);
+  /// כש-true, צרכן שהאינדקס שלו תלוי בהן צריך רענון מלא.
   bool get hasChangesOutsideBooksTouched {
     const ignored = {
       'schema_meta',
@@ -147,9 +149,11 @@ class PatchApplyResult {
       'line_divine_name',
       'line_note_divine_name',
     };
+    // עמודי צורת הדף אינם תוכן חיפוש: בנייה מחדש של מהדורה לא מאנדקסת הכול.
     bool changed(MapEntry<String, int> e) =>
         e.value > 0 &&
         !ignored.contains(e.key) &&
+        !e.key.startsWith('fixed_page_') &&
         !kBooksTouchedTables.contains(e.key);
     return upserts.entries.any(changed) || deletes.entries.any(changed);
   }
@@ -495,6 +499,8 @@ class PatchApplier {
 
         onStage?.call('migrations');
         migrations += _runMigrations(db, s);
+        final booksIndexChanged = _collectBookRowsIndexChanged(db, s);
+
 
         onStage?.call('upserts');
         progress.emit();
@@ -502,7 +508,7 @@ class PatchApplier {
 
         // חייב לרוץ אחרי ה-upserts (שורות חדשות כבר ב-main עבור ה-JOINs)
         // ולפני ה-deletes (שורות שיימחקו עדיין קיימות למיפוי bookId).
-        booksTouched.addAll(_collectBooksTouched(db, s));
+        booksTouched.addAll(_collectBooksTouched(db, s, booksIndexChanged));
 
         onStage?.call('deletes');
         addCounts(deletes, _runDeletes(db, s, plans[i], progress));
@@ -1049,8 +1055,10 @@ class PatchApplier {
   /// שיימחקו עדיין בו — וכל מיפוי JOIN דרך main רואה את כולן. המיפוי נשען
   /// רק על עמודות ה-PK של טבלת ה-patch: עמודות אחרות (כמו bookId ב-line)
   /// אינן מובטחות ב-patch שמעדכן רק תת-קבוצה של עמודות.
-  Set<int> _collectBooksTouched(sqlite3.Database db, String s) {
-    final touched = <int>{};
+  Set<int> _collectBooksTouched(
+    sqlite3.Database db, String s, Set<int> booksIndexChanged,
+  ) {
+    final touched = <int>{...booksIndexChanged};
     // [joins] — טבלאות main שה-SQL עושה אליהן JOIN; אם אחת חסרה (סכמה ישנה
     // או DB חלקי בבדיקות) מדלגים במקום להפיל את ה-apply.
     void collect(
@@ -1066,7 +1074,6 @@ class PatchApplier {
       }
     }
 
-    collect('upsert_book', 'SELECT DISTINCT id FROM $s.upsert_book');
     collect('delete_book', 'SELECT DISTINCT id FROM $s.delete_book');
 
     for (final op in const ['upsert', 'delete']) {
@@ -1150,6 +1157,40 @@ class PatchApplier {
       );
     }
     return touched;
+  }
+
+  /// ספרי `upsert_book` שהם חדשים או ששורתם משתנה בעמודה שאינה ב-
+  /// [kBookDisplayOnlyColumns]; ההשוואה כמו ב-upsert (BINARY ו-typeof).
+  Set<int> _collectBookRowsIndexChanged(sqlite3.Database db, String s) {
+    if (!_hasTable(db, s, 'upsert_book')) return const {};
+    if (!_hasTable(db, 'main', 'book')) {
+      return {
+        for (final row in db.select('SELECT id FROM $s.upsert_book'))
+          if (row.values.first case final int id) id,
+      };
+    }
+    final mainColumns = db
+        .select('PRAGMA main.table_info("book")')
+        .map((r) => r['name'] as String)
+        .toSet();
+    final compared = _patchTableColumns(db, s, 'upsert_book')
+        .where((c) => c != 'id' && !kBookDisplayOnlyColumns.contains(c))
+        .toList();
+    // עמודה שאין ב-main (לא אמור לקרות אחרי ה-migrations) נחשבת שינוי.
+    final differs = [
+      'b.id IS NULL',
+      for (final c in compared)
+        if (!mainColumns.contains(c))
+          '1'
+        else
+          'b."$c" IS NOT p."$c" COLLATE BINARY OR '
+              'typeof(b."$c") IS NOT typeof(p."$c")',
+    ].join(' OR ');
+    return {
+      for (final row in db.select('SELECT p.id FROM $s.upsert_book p '
+          'LEFT JOIN main.book b ON b.id = p.id WHERE $differs'))
+        if (row.values.first case final int id) id,
+    };
   }
 
   int _countFkViolations(sqlite3.Database db) {

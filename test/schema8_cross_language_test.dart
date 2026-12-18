@@ -45,6 +45,22 @@ void main() {
       expect(db.select('SELECT * FROM fixed_page_edition'), hasLength(2));
       expect(db.select('SELECT * FROM fixed_page_dependency'), hasLength(2));
       expect(db.select('SELECT * FROM fixed_page_page'), hasLength(3));
+      final pageColumns = [
+        for (final row in db.select('PRAGMA table_info(fixed_page_page)'))
+          row['name'] as String,
+      ];
+      expect(
+        pageColumns.indexOf('coverageJson'),
+        lessThan(pageColumns.indexOf('payload')),
+      );
+      // ה-BLOB אחרון: קריאת שאר העמודות לא עוברת בדפי ה-overflow שלו.
+      expect(pageColumns.last, 'payload');
+      expect(
+        db.select(
+          "SELECT 1 FROM sqlite_master WHERE name='fixed_page_source_book'",
+        ),
+        hasLength(1),
+      );
       if (name == '8to8') {
         expect(
           db

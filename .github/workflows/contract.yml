@@ -18,19 +18,29 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # A coordinated contract change spans two repositories. On a PR, prefer
-      # a linked open companion PR by the same author; on push (or when none is
-      # linked) keep validating against the companion's default branch.
+      # A coordinated contract change spans two repositories. On a PR, or on a
+      # push to a branch with an open PR, prefer a linked open companion PR by
+      # the same author; otherwise validate against the contract branch.
       - name: Resolve linked SeforimLibrary PR
         id: seforim
         env:
           GH_TOKEN: ${{ github.token }}
+          # TODO: לחזור ל-otzaria אחרי שענף schema8 ימוזג אליו ב-SeforimLibrary.
+          CONTRACT_REF: schema8
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           repo=Otzaria/SeforimLibrary
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            marker="$GITHUB_REPOSITORY#${{ github.event.pull_request.number }}"
-            author='${{ github.event.pull_request.user.login }}'
+          pr_number="${PR_NUMBER:-}"
+          author="${PR_AUTHOR:-}"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            read -r pr_number author < <(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" \
+              -f state=open -f head="${GITHUB_REPOSITORY_OWNER}:${GITHUB_REF_NAME}" \
+              --jq '.[0] | "\(.number // "") \(.user.login // "")"') || true
+          fi
+          if [ -n "${pr_number:-}" ] && [ -n "${author:-}" ]; then
+            marker="$GITHUB_REPOSITORY#$pr_number"
             number=$(gh api -X GET search/issues \
               -f q="repo:$repo is:pr is:open author:$author \"$marker\"" \
               --jq '.items[0].number // empty')
@@ -43,7 +53,7 @@ jobs:
             fi
           fi
           echo "repository=$repo" >> "$GITHUB_OUTPUT"
-          echo "ref=otzaria" >> "$GITHUB_OUTPUT"
+          echo "ref=$CONTRACT_REF" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Otzaria/SeforimLibrary (צד ה-Kotlin)
         uses: actions/checkout@v7
@@ -52,7 +62,9 @@ jobs:
           ref: ${{ steps.seforim.outputs.ref }}
           path: seforim-library
           # Only the contract fixtures belong in this Dart package's workspace.
-          sparse-checkout: /generator/common/src/jvmTest/resources/*.json
+          sparse-checkout: |
+            /generator/common/src/jvmTest/resources/*.json
+            /fixed-page-schema.json
           sparse-checkout-cone-mode: false
 
       # נתיב שגוי חייב להיכשל בקול רם, לא להתדלג בשקט בבדיקת ה-Dart
@@ -67,6 +79,9 @@ jobs:
 
       - name: Verify Kotlin schema 8 hash fixture exists
         run: test -f "$KOTLIN_HASH8_FIXTURE"
+
+      - name: Verify fixed-page DDL exists
+        run: test -f seforim-library/fixed-page-schema.json
 
       # השוואת בתים ישירה בין שני ה-fixtures — בלתי תלויה ב-Dart
       - name: cmp fixtures (byte-identical)

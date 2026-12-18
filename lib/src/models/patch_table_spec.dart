@@ -100,6 +100,11 @@ const List<PatchTableSpec> kPatchTablesInFkOrder = [
     'editionId',
     'bookId',
   ], updatable: true),
+  // ספרי המקור שעמודי המהדורה מצטטים: junction טהור, נמחק ב-CASCADE עם הספר.
+  PatchTableSpec('fixed_page_source_book', [
+    'editionId',
+    'bookId',
+  ], updatable: false),
   PatchTableSpec('fixed_page_page', [
     'editionId',
     'volume',
@@ -392,6 +397,7 @@ const List<String> kHashTableOrderSchema8 = [
   'line_note_divine_name',
   'fixed_page_edition',
   'fixed_page_dependency',
+  'fixed_page_source_book',
   'fixed_page_page',
   'schema_meta',
 ];

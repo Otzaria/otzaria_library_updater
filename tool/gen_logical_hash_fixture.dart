@@ -55,17 +55,24 @@ final setupSqlSchema7 = <String>[
 final setupSqlSchema8 = <String>[
   for (final sql in setupSqlSchema7)
     sql.replaceFirst("('db_schema_version','7')", "('db_schema_version','8')"),
+  // ה-DDL של fixed-page-schema.json, בדיוק; טבלאות הגופנים מחוץ ל-hash.
   "CREATE TABLE IF NOT EXISTS fixed_page_edition (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, formatVersion INTEGER NOT NULL CHECK(formatVersion IN (1,2)), recipeJson TEXT NOT NULL, inputHash TEXT NOT NULL, builtInputHash TEXT)",
   "CREATE TABLE IF NOT EXISTS fixed_page_dependency (editionId TEXT NOT NULL REFERENCES fixed_page_edition(id) ON DELETE CASCADE, bookId INTEGER NOT NULL REFERENCES book(id) ON DELETE CASCADE, contentHash TEXT NOT NULL, PRIMARY KEY(editionId,bookId))",
-  "CREATE TABLE IF NOT EXISTS fixed_page_page (editionId TEXT NOT NULL REFERENCES fixed_page_edition(id) ON DELETE CASCADE, volume TEXT NOT NULL, page TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK(ordinal>=0), payload BLOB NOT NULL, payloadSha256 TEXT NOT NULL, coverageJson TEXT NOT NULL, PRIMARY KEY(editionId,volume,page))",
+  "CREATE TABLE IF NOT EXISTS fixed_page_source_book (editionId TEXT NOT NULL REFERENCES fixed_page_edition(id) ON DELETE CASCADE, bookId INTEGER NOT NULL REFERENCES book(id) ON DELETE CASCADE, PRIMARY KEY(editionId,bookId)) WITHOUT ROWID",
+  "CREATE TABLE IF NOT EXISTS fixed_page_page (editionId TEXT NOT NULL REFERENCES fixed_page_edition(id) ON DELETE CASCADE, volume TEXT NOT NULL, page TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK(ordinal>=0), coverageJson TEXT NOT NULL, payloadSha256 TEXT NOT NULL, payload BLOB NOT NULL, PRIMARY KEY(editionId,volume,page))",
+  "CREATE TABLE IF NOT EXISTS fixed_page_font (editionId TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL CHECK(length(sha256)=64), boldName TEXT CHECK(boldName IS NULL OR boldName<>name), PRIMARY KEY(editionId,name))",
+  "CREATE TABLE IF NOT EXISTS fixed_page_font_data (sha256 TEXT NOT NULL PRIMARY KEY CHECK(length(sha256)=64), data BLOB NOT NULL)",
   "INSERT INTO fixed_page_edition VALUES ('rambam','רמב״ם',1,'{\"books\":[10]}','input-a','input-a')",
   "INSERT INTO fixed_page_dependency VALUES ('rambam',10,'1234')",
-  "INSERT INTO fixed_page_page VALUES ('rambam','תשובה','א',0,'payload-a','hash-a','[]')",
-  "INSERT INTO fixed_page_page VALUES ('rambam','תשובה','ב',1,'payload-b','hash-b','[]')",
+  "INSERT INTO fixed_page_page VALUES ('rambam','תשובה','א',0,'[]','hash-a','payload-a')",
+  "INSERT INTO fixed_page_page VALUES ('rambam','תשובה','ב',1,'[]','hash-b','payload-b')",
   // פורמט 2: עמוד כמסגרת zstd (BLOB) ורשימת מקורות לעמוד.
   "INSERT INTO fixed_page_edition VALUES ('bavli','בבלי',2,'{\"books\":[3]}','input-b','input-b')",
   "INSERT INTO fixed_page_dependency VALUES ('bavli',3,'5678')",
-  "INSERT INTO fixed_page_page VALUES ('bavli','ברכות','ב.',0,X'28B52FFD00FF1F02','hash-c','[{\"bookId\":3,\"title\":\"שמות\",\"firstLine\":0,\"lastLine\":0,\"contentSha256\":\"sha-c\"}]')",
+  // מוכנסות שלא לפי ה-PK; ספר מקור שאינו תלות של המהדורה.
+  "INSERT INTO fixed_page_source_book VALUES ('rambam',10),('bavli',7),('bavli',3)",
+  "INSERT INTO fixed_page_page VALUES ('bavli','ברכות','ב.',0,'[{\"bookId\":3,\"title\":\"שמות\",\"firstLine\":0,\"lastLine\":0,\"contentSha256\":\"sha-c\"}]','hash-c',X'28B52FFD00FF1F02')",
+  "INSERT INTO fixed_page_font_data VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',X'00')",
 ];
 
 void main() {
