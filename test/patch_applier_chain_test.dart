@@ -457,6 +457,189 @@ void main() {
       expect(attached, greaterThanOrEqualTo(kMaxPatchesPerTransaction));
     });
 
+    test('snapshot migrations read the current patch and preserve SQL data', () {
+      final s = steps(2);
+      for (var i = 0; i < s.length; i++) {
+        final pdb = sqlite3.sqlite3.open(s[i].patchPath);
+        pdb.execute('CREATE TABLE snapshot_data (value BLOB, label TEXT)');
+        pdb.execute(
+          "INSERT INTO snapshot_data VALUES (?, 'patch.snapshot_data')",
+          [
+            [i + 1, 0, 255],
+          ],
+        );
+        pdb.execute('INSERT INTO migrations VALUES (1, ?)', [
+          'DROP TABLE IF EXISTS main.snapshot_data',
+        ]);
+        pdb.execute('INSERT INTO migrations VALUES (2, ?)', [
+          'CREATE TABLE main.snapshot_data (value BLOB, label TEXT)',
+        ]);
+        final schema = i == 0 ? 'patch' : '"patch"';
+        pdb.execute('INSERT INTO migrations VALUES (3, ?)', [
+          'INSERT INTO main.snapshot_data SELECT * FROM '
+              '$schema.snapshot_data /* patch.snapshot_data */',
+        ]);
+        pdb.execute('INSERT INTO migrations VALUES (4, ?)', [
+          "INSERT INTO main.snapshot_data VALUES (X'03', 'it''s patch.snapshot_data')",
+        ]);
+        pdb.close();
+      }
+      final dbPath = copyOf(stateDb(1), 'snapshots');
+      _applier.applyChain(dbPath: dbPath, steps: s);
+      final db = sqlite3.sqlite3.open(dbPath);
+      addTearDown(db.close);
+      final rows = db.select('SELECT * FROM snapshot_data');
+      expect(rows[0]['value'], [2, 0, 255]);
+      expect(rows[0]['label'], 'patch.snapshot_data');
+      expect(rows[1]['label'], "it's patch.snapshot_data");
+    });
+
+    test('disconnected content hashes are rejected before opening the DB', () {
+      final s = steps(2);
+      s[1] = (
+        patchPath: s[1].patchPath,
+        manifest: _manifest(
+          2,
+          3,
+          'different-lineage',
+          s[1].manifest.toContentHash,
+        ),
+      );
+      final dbPath = '${tmp.path}/must-not-be-created.db';
+      expect(
+        () => _applier.applyChain(dbPath: dbPath, steps: s),
+        throwsA(isA<PatchApplyException>()),
+      );
+      expect(File(dbPath).existsSync(), isFalse);
+    });
+
+    test('inconsistent boundary table maps fall back to full verification', () {
+      final s = steps(2, partial: true);
+      final last = s.last.manifest;
+      final wrongFrom = {...last.fromTableContentHashes!, 'author': 'wrong'};
+      final wrongTo = {...last.toTableContentHashes!, 'author': 'wrong'};
+      s[1] = (
+        patchPath: s[1].patchPath,
+        manifest: _manifest(
+          2,
+          3,
+          last.fromContentHash,
+          last.toContentHash,
+          fromTables: wrongFrom,
+          toTables: wrongTo,
+        ),
+      );
+      final r = _applier.applyChain(
+        dbPath: copyOf(stateDb(1), 'map_boundary'),
+        steps: s,
+        enablePartialTableVerification: true,
+      );
+      expect(r.deferredTables, isEmpty);
+      expect(r.verifiedTables, isEmpty);
+      expect(r.resultHash, last.toContentHash);
+    });
+
+    test('book index changes are collected against each step input', () {
+      final states = [for (var v = 1; v <= 3; v++) stateDb(v, name: 'books')];
+      for (var i = 0; i < states.length; i++) {
+        final db = sqlite3.sqlite3.open(states[i]);
+        db.execute(
+          'CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT, '
+          'leadsShelf INTEGER DEFAULT 0)',
+        );
+        db.execute('INSERT INTO book VALUES (1, ?, ?), (2, ?, ?)', [
+          i == 0 ? 'before' : 'after',
+          i == 1 ? 1 : 0,
+          'display',
+          i,
+        ]);
+        db.close();
+      }
+      final s = [
+        for (var i = 0; i < 2; i++)
+          (
+            patchPath: patchDb(i + 1, tag: 'books'),
+            manifest: _manifest(
+              i + 1,
+              i + 2,
+              _hashOf(states[i]),
+              _hashOf(states[i + 1]),
+            ),
+          ),
+      ];
+      for (var i = 0; i < s.length; i++) {
+        final pdb = sqlite3.sqlite3.open(s[i].patchPath);
+        pdb.execute(
+          'CREATE TABLE upsert_book (id INTEGER PRIMARY KEY, '
+          'title TEXT, leadsShelf INTEGER)',
+        );
+        pdb.execute('INSERT INTO upsert_book VALUES (1, ?, ?), (2, ?, ?)', [
+          'after',
+          i == 0 ? 1 : 0,
+          'display',
+          i + 1,
+        ]);
+        pdb.close();
+      }
+      final r = _applier.applyChain(
+        dbPath: copyOf(states[0], 'index'),
+        steps: s,
+      );
+      expect(r.booksTouched, {1});
+    });
+
+    test('SQL failure in the second migration rolls back rows and DDL', () {
+      final s = steps(2, migrateAt: 1);
+      final pdb = sqlite3.sqlite3.open(s[1].patchPath);
+      pdb.execute('INSERT INTO migrations VALUES (1, ?)', [
+        'INSERT INTO missing_table VALUES (1)',
+      ]);
+      pdb.close();
+      final dbPath = copyOf(stateDb(1), 'sql_failure');
+      final before = _dump(dbPath);
+      expect(
+        () => _applier.applyChain(dbPath: dbPath, steps: s),
+        throwsA(isA<sqlite3.SqliteException>()),
+      );
+      expect(_dump(dbPath), before);
+    });
+
+    test('foreign key failure rolls back all preceding steps', () {
+      final s = steps(2);
+      final dbPath = copyOf(stateDb(1), 'fk_failure');
+      final db = sqlite3.sqlite3.open(dbPath);
+      db.execute(
+        'CREATE TABLE source_child (sourceId INTEGER REFERENCES source(id))',
+      );
+      db.close();
+      final pdb = sqlite3.sqlite3.open(s[1].patchPath);
+      pdb.execute('INSERT INTO migrations VALUES (1, ?)', [
+        'INSERT INTO source_child VALUES (9999)',
+      ]);
+      pdb.close();
+      final before = _dump(dbPath);
+      expect(
+        () => _applier.applyChain(dbPath: dbPath, steps: s),
+        throwsA(isA<PatchApplyException>()),
+      );
+      expect(_dump(dbPath), before);
+      final after = sqlite3.sqlite3.open(dbPath);
+      addTearDown(after.close);
+      expect(after.select('SELECT * FROM source_child'), isEmpty);
+    });
+
+    test('chain hashes only the input and final output', () {
+      final stages = <String>[];
+      _applier.applyChain(
+        dbPath: copyOf(stateDb(1), 'hash_count'),
+        steps: steps(3),
+        onStage: stages.add,
+      );
+      expect(stages.where((s) => s == 'verifyFromHash'), hasLength(1));
+      expect(stages.where((s) => s == 'verifyToHash'), hasLength(1));
+      expect(stages.where((s) => s == 'commit'), hasLength(1));
+    });
+
     test('רשימת צעדים ריקה נדחית', () {
       expect(
         () => _applier.applyChain(dbPath: '${tmp.path}/x.db', steps: const []),

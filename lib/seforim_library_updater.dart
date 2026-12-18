@@ -13,7 +13,8 @@ export 'src/messages/library_updater_messages.dart'
     show
         LibraryUpdaterMessages,
         HebrewLibraryUpdaterMessages,
-        LibraryMirrorPruningMessages;
+        LibraryMirrorPruningMessages,
+        PatchChainMessages;
 export 'src/models/delta_manifest.dart' show DeltaManifest, PatchFileEntry;
 export 'src/models/library_release.dart'
     show LibraryRelease, ReleaseAsset, fullDbArchiveNameForSchema;

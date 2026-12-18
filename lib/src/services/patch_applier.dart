@@ -52,9 +52,6 @@ const String kPatchStat1SnapshotTable = 'stat1_snapshot';
 /// של SQLite מאפשרת 10 מסדים מצורפים.
 const int kMaxPatchesPerTransaction = 8;
 
-String _chainTooLongMessage(int length, int limit) =>
-    'שרשרת של $length patches חורגת מהמגבלה לטרנזקציה אחת ($limit)';
-
 /// ברירת המחדל של SQLITE_MAX_ATTACHED כשה-build אינו מצהיר עליה.
 const int _sqliteDefaultMaxAttached = 10;
 
@@ -217,8 +214,9 @@ List<String> hashTableOrderForSchemaVersion(int schemaVersion) {
   final order = kHashTableOrderBySchemaVersion[schemaVersion];
   if (order == null) {
     throw PatchApplyException(
-      LibraryUpdaterMessages.current
-          .unsupportedSchemaForHashOrder(schemaVersion),
+      LibraryUpdaterMessages.current.unsupportedSchemaForHashOrder(
+        schemaVersion,
+      ),
     );
   }
   return order;
@@ -233,8 +231,9 @@ Map<String, List<String>>? hashRowOrderForSchemaVersion(int schemaVersion) {
   final rows = kHashRowOrderBySchemaVersion[schemaVersion];
   if (rows == null) {
     throw PatchApplyException(
-      LibraryUpdaterMessages.current
-          .unsupportedSchemaForHashOrder(schemaVersion),
+      LibraryUpdaterMessages.current.unsupportedSchemaForHashOrder(
+        schemaVersion,
+      ),
     );
   }
   return rows;
@@ -278,10 +277,10 @@ class PatchApplier {
     this.cacheSizeKib = kDefaultApplyCacheSizeKib,
     this.hashCacheSizeKib = kDefaultHashCacheSizeKib,
     this.deferWalCheckpoint = false,
-  })  : assert(supportedPatchFormatVersion >= 1),
-        assert(applyChunkSize > 0),
-        assert(cacheSizeKib > 0),
-        assert(hashCacheSizeKib > 0);
+  }) : assert(supportedPatchFormatVersion >= 1),
+       assert(applyChunkSize > 0),
+       assert(cacheSizeKib > 0),
+       assert(hashCacheSizeKib > 0);
 
   /// מחיל את ה-patch שב-[patchPath] על ה-DB שב-[dbPath] לפי [manifest].
   ///
@@ -364,8 +363,24 @@ class PatchApplier {
     }
     if (steps.length > kMaxPatchesPerTransaction) {
       throw PatchApplyException(
-        _chainTooLongMessage(steps.length, kMaxPatchesPerTransaction),
+        LibraryUpdaterMessages.current.patchChainMessages.chainTooLong(
+          steps.length,
+          kMaxPatchesPerTransaction,
+        ),
       );
+    }
+    for (var i = 1; i < steps.length; i++) {
+      final previous = steps[i - 1].manifest;
+      final next = steps[i].manifest;
+      if (previous.toVersion != next.fromVersion ||
+          previous.toSchemaVersion != next.fromSchemaVersion ||
+          previous.toContentHash != next.fromContentHash) {
+        throw PatchApplyException(
+          LibraryUpdaterMessages.current.patchChainMessages.chainDiscontinuous(
+            i,
+          ),
+        );
+      }
     }
     final first = steps.first.manifest;
     final last = steps.last.manifest;
@@ -391,6 +406,9 @@ class PatchApplier {
 
     // uri: true — רק כדי ש-ATTACH יכבד mode=ro; נתיב ה-DB עצמו אינו URI.
     final db = sqlite3.sqlite3.open(dbPath, uri: true);
+    final schemas = [
+      for (var i = 0; i < steps.length; i++) i == 0 ? 'patch' : 'patch$i',
+    ];
     var attachedCount = 0;
     var inTransaction = false;
     try {
@@ -409,7 +427,10 @@ class PatchApplier {
       final attachLimit = _maxAttachedDatabases(db);
       if (steps.length > attachLimit) {
         throw PatchApplyException(
-          _chainTooLongMessage(steps.length, attachLimit),
+          LibraryUpdaterMessages.current.patchChainMessages.chainTooLong(
+            steps.length,
+            attachLimit,
+          ),
         );
       }
 
@@ -465,7 +486,6 @@ class PatchApplier {
       // ── ATTACH (חייב להיות מחוץ ל-transaction): שם נפרד לכל patch, כי
       // DETACH בתוך transaction נכשל על patch שכבר נקרא ──
       onStage?.call('attach');
-      final schemas = [for (var i = 0; i < steps.length; i++) 'patch$i'];
       for (var i = 0; i < steps.length; i++) {
         _attachPatch(db, schemas[i], steps[i].patchPath);
         attachedCount++;
@@ -500,7 +520,6 @@ class PatchApplier {
         onStage?.call('migrations');
         migrations += _runMigrations(db, s);
         final booksIndexChanged = _collectBookRowsIndexChanged(db, s);
-
 
         onStage?.call('upserts');
         progress.emit();
@@ -592,8 +611,8 @@ class PatchApplier {
       db.execute('COMMIT');
       inTransaction = false;
 
-      for (final s in schemas) {
-        db.execute('DETACH DATABASE $s');
+      while (attachedCount > 0) {
+        db.execute('DETACH DATABASE ${schemas[attachedCount - 1]}');
         attachedCount--;
       }
 
@@ -615,7 +634,7 @@ class PatchApplier {
       }
       for (var i = 0; i < attachedCount; i++) {
         try {
-          db.execute('DETACH DATABASE patch$i');
+          db.execute('DETACH DATABASE ${schemas[i]}');
         } catch (_) {}
       }
       rethrow;
@@ -628,8 +647,9 @@ class PatchApplier {
   /// או ברירת המחדל של SQLite (10) כשאינה מוצהרת.
   int _maxAttachedDatabases(sqlite3.Database db) {
     for (final row in db.select('PRAGMA compile_options')) {
-      final m = RegExp(r'^MAX_ATTACHED=(\d+)$')
-          .firstMatch(row.values.first.toString());
+      final m = RegExp(
+        r'^MAX_ATTACHED=(\d+)$',
+      ).firstMatch(row.values.first.toString());
       if (m != null) return int.parse(m.group(1)!);
     }
     return _sqliteDefaultMaxAttached;
@@ -654,6 +674,14 @@ class PatchApplier {
         hashTableOrderForSchemaVersion(m.toSchemaVersion),
       );
       if (tables == null) return null;
+      if (i > 0) {
+        final previous = steps[i - 1].manifest.toTableContentHashes!;
+        if (previous.entries.any(
+          (e) => m.fromTableContentHashes![e.key] != e.value,
+        )) {
+          return null;
+        }
+      }
       union.addAll(tables);
     }
     return [
@@ -760,7 +788,9 @@ class PatchApplier {
   }
 
   static bool _isAttached(sqlite3.Database db, String name) => db.select(
-      'SELECT 1 FROM pragma_database_list WHERE name = ?', [name]).isNotEmpty;
+    'SELECT 1 FROM pragma_database_list WHERE name = ?',
+    [name],
+  ).isNotEmpty;
 
   void _assertPatchCompatible(
     sqlite3.Database db,
@@ -801,13 +831,36 @@ class PatchApplier {
     }
   }
 
+  // Migrations use the producer's fixed `patch` alias; literals and comments
+  // must stay byte-for-byte intact, including snapshot values containing SQL.
+  static final _migrationTokens = RegExp(
+    r"""'(?:[^']|'')*'|--[^\r\n]*|/\*[\s\S]*?\*/|("(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[a-zA-Z_\u0080-\uFFFF][a-zA-Z_0-9$\u0080-\uFFFF]*)(\s*\.)?""",
+  );
+
+  String _migrationSql(String sql, String schema) {
+    if (schema == 'patch') return sql;
+    return sql.replaceAllMapped(_migrationTokens, (match) {
+      final identifier = match[1]?.toLowerCase();
+      if (match[2] != null &&
+          const {
+            'patch',
+            '"patch"',
+            '`patch`',
+            '[patch]',
+          }.contains(identifier)) {
+        return '$schema${match[2]}';
+      }
+      return match[0]!;
+    });
+  }
+
   int _runMigrations(sqlite3.Database db, String s) {
     final result = db.select(
       'SELECT sql FROM $s.migrations ORDER BY version ASC',
     );
     var count = 0;
     for (final row in result) {
-      db.execute(row['sql'] as String);
+      db.execute(_migrationSql(row['sql'] as String, s));
       count++;
     }
     return count;
@@ -828,21 +881,26 @@ class PatchApplier {
 
       final colsCsv = cols.map((c) => '"$c"').join(',');
       final pkCsv = table.primaryKey.map((c) => '"$c"').join(',');
-      final nonPkCols =
-          cols.where((c) => !table.primaryKey.contains(c)).toList();
+      final nonPkCols = cols
+          .where((c) => !table.primaryKey.contains(c))
+          .toList();
 
       final String conflictClause;
       if (!table.updatable || nonPkCols.isEmpty) {
         conflictClause = 'ON CONFLICT($pkCsv) DO NOTHING';
       } else {
-        final assignments =
-            nonPkCols.map((c) => '"$c" = excluded."$c"').join(',');
+        final assignments = nonPkCols
+            .map((c) => '"$c" = excluded."$c"')
+            .join(',');
         // שורה זהה לא נכתבת. ההשוואה כמו ב-hash: typeof מבדיל 2 מ-2.0, ו-BINARY
         // עוקף COLLATE NOCASE של העמודה.
         final changed = nonPkCols
-            .map((c) => '"${table.name}"."$c" IS NOT excluded."$c" '
-                'COLLATE BINARY OR typeof("${table.name}"."$c") IS NOT '
-                'typeof(excluded."$c")')
+            .map(
+              (c) =>
+                  '"${table.name}"."$c" IS NOT excluded."$c" '
+                  'COLLATE BINARY OR typeof("${table.name}"."$c") IS NOT '
+                  'typeof(excluded."$c")',
+            )
             .join(' OR ');
         conflictClause =
             'ON CONFLICT($pkCsv) DO UPDATE SET $assignments WHERE $changed';
@@ -866,8 +924,10 @@ class PatchApplier {
         // כי ה-upserts רצים לפני ה-deletes — ה-patch אינו מתאים למסד הזה.
         if (e.resultCode != _sqliteConstraint) rethrow;
         throw PatchApplyException(
-          LibraryUpdaterMessages.current
-              .patchUniqueConflictNeedsFullDownload(table.name, e.message),
+          LibraryUpdaterMessages.current.patchUniqueConflictNeedsFullDownload(
+            table.name,
+            e.message,
+          ),
           cause: e,
         );
       }
@@ -888,8 +948,9 @@ class PatchApplier {
       if (table.primaryKey.isEmpty) continue;
 
       final pkCsv = table.primaryKey.map((c) => '"$c"').join(',');
-      final keys =
-          table.primaryKey.length == 1 ? '"${table.primaryKey.first}"' : pkCsv;
+      final keys = table.primaryKey.length == 1
+          ? '"${table.primaryKey.first}"'
+          : pkCsv;
       final target = table.primaryKey.length == 1 ? keys : '($pkCsv)';
       String sql(String where) =>
           'DELETE FROM "${table.name}" WHERE $target '
@@ -1056,7 +1117,9 @@ class PatchApplier {
   /// רק על עמודות ה-PK של טבלת ה-patch: עמודות אחרות (כמו bookId ב-line)
   /// אינן מובטחות ב-patch שמעדכן רק תת-קבוצה של עמודות.
   Set<int> _collectBooksTouched(
-    sqlite3.Database db, String s, Set<int> booksIndexChanged,
+    sqlite3.Database db,
+    String s,
+    Set<int> booksIndexChanged,
   ) {
     final touched = <int>{...booksIndexChanged};
     // [joins] — טבלאות main שה-SQL עושה אליהן JOIN; אם אחת חסרה (סכמה ישנה
@@ -1173,9 +1236,11 @@ class PatchApplier {
         .select('PRAGMA main.table_info("book")')
         .map((r) => r['name'] as String)
         .toSet();
-    final compared = _patchTableColumns(db, s, 'upsert_book')
-        .where((c) => c != 'id' && !kBookDisplayOnlyColumns.contains(c))
-        .toList();
+    final compared = _patchTableColumns(
+      db,
+      s,
+      'upsert_book',
+    ).where((c) => c != 'id' && !kBookDisplayOnlyColumns.contains(c)).toList();
     // עמודה שאין ב-main (לא אמור לקרות אחרי ה-migrations) נחשבת שינוי.
     final differs = [
       'b.id IS NULL',
@@ -1187,8 +1252,10 @@ class PatchApplier {
               'typeof(b."$c") IS NOT typeof(p."$c")',
     ].join(' OR ');
     return {
-      for (final row in db.select('SELECT p.id FROM $s.upsert_book p '
-          'LEFT JOIN main.book b ON b.id = p.id WHERE $differs'))
+      for (final row in db.select(
+        'SELECT p.id FROM $s.upsert_book p '
+        'LEFT JOIN main.book b ON b.id = p.id WHERE $differs',
+      ))
         if (row.values.first case final int id) id,
     };
   }
@@ -1224,8 +1291,11 @@ class PatchApplier {
     }
   }
 
-  int? _readSchemaMetaInt(sqlite3.Database db, String key,
-      {required String schema}) {
+  int? _readSchemaMetaInt(
+    sqlite3.Database db,
+    String key, {
+    required String schema,
+  }) {
     try {
       final result = db.select(
         'SELECT value FROM $schema.schema_meta WHERE key = ? LIMIT 1',
