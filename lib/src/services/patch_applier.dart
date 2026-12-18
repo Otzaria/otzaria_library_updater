@@ -124,11 +124,8 @@ class PatchApplyResult {
   /// מספר הבתים שהוזרמו ל-SHA לכל טבלה שאומתה — רמז התקדמות לריצה הבאה.
   final Map<String, int> verifyTableBytes;
 
-  /// האם ה-patch שינה טבלאות שאינן מכוסות ב-[booksTouched] (מלבד schema_meta,
-  /// שמתעדכן בכל patch, ו-line_ref/line_dh, טבלאות התצוגה של סכמה 7 וטבלאות
-  /// צורת הדף של סכמה 8, שאינן תוכן חיפוש — ראו [kBooksTouchedTables]).
-  /// כש-true, צרכן שהאינדקס שלו תלוי בטבלאות האלה
-  /// צריך רענון מלא — אין דרך לגזור מהן מזהי ספרים מדויקים.
+  /// האם ה-patch שינה טבלאות שאינן ב-[booksTouched] ואינן פטורות (תצוגה, צורת הדף);
+  /// כש-true, צרכן שהאינדקס שלו תלוי בהן צריך רענון מלא.
   bool get hasChangesOutsideBooksTouched {
     const ignored = {
       'schema_meta',

@@ -27,11 +27,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           # TODO: לחזור ל-otzaria אחרי שענף schema8 ימוזג אליו ב-SeforimLibrary.
           CONTRACT_REF: schema8
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           set -euo pipefail
           repo=Otzaria/SeforimLibrary
-          pr_number='${{ github.event.pull_request.number }}'
-          author='${{ github.event.pull_request.user.login }}'
+          pr_number="${PR_NUMBER:-}"
+          author="${PR_AUTHOR:-}"
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             read -r pr_number author < <(gh api -X GET "repos/$GITHUB_REPOSITORY/pulls" \
               -f state=open -f head="${GITHUB_REPOSITORY_OWNER}:${GITHUB_REF_NAME}" \
