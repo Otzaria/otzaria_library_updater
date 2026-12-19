@@ -31,3 +31,5 @@ jobs:
           test/patch_downloader_test.dart
           test/patch_downloader_write_failure_test.dart
           -r expanded
+      - name: Atomic patch chains and snapshot migrations
+        run: dart test test/patch_applier_chain_test.dart -r expanded

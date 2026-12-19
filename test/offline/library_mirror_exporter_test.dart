@@ -905,7 +905,7 @@ void main() {
             ],
           ),
         ],
-        schemaByVersion: {26: 8},
+        schemaByVersion: {26: 9},
       );
       await built.exporter.export(destDir: destDir, onWarning: warnings.add);
 
@@ -931,7 +931,7 @@ void main() {
           LibraryUpdaterMessages.current.exportSkippingUnappliablePatch(
             'v26',
             'patch-v25-v26.db.zst',
-            8,
+            9,
           ),
         ),
       );
@@ -942,7 +942,7 @@ void main() {
           '(אישי: $personal)', () async {
         final warnings = <String>[];
         final built = buildExporter([
-          release('v26', assets: ['seforim-schema8.db.zst']),
+          release('v26', assets: ['seforim-schema9.db.zst']),
           release(
             'v25',
             assets: [
@@ -961,14 +961,14 @@ void main() {
           isTrue,
         );
 
-        expect(built.fetched, isNot(contains('seforim-schema8.db.zst')));
-        expect(mirroredAssetNames(destDir, 'v26'), ['seforim-schema8.db.zst']);
+        expect(built.fetched, isNot(contains('seforim-schema9.db.zst')));
+        expect(mirroredAssetNames(destDir, 'v26'), ['seforim-schema9.db.zst']);
         expect(
           warnings,
           contains(
             LibraryUpdaterMessages.current.exportFullDbSchemaUnsupported(
               'v26',
-              8,
+              9,
             ),
           ),
         );
@@ -988,7 +988,7 @@ void main() {
           client: LocalMirrorLibraryReleaseClient(mirrorDir: destDir),
         ).discover(allowPrerelease: false);
         expect(discovery.latestVersion, 26);
-        expect(discovery.blockingSchemaVersion, 8);
+        expect(discovery.blockingSchemaVersion, 9);
         expect(
           discovery.latestFullDbAsset?.name,
           personal ? isNull : 'seforim.db.zst',
@@ -1015,7 +1015,7 @@ void main() {
           ),
           release('v21', assets: ['seforim.db.zst']),
         ],
-        schemaByVersion: {26: 8},
+        schemaByVersion: {26: 9},
       );
       await second.exporter.export(destDir: destDir);
 
@@ -1051,7 +1051,7 @@ void main() {
             ],
           ),
         ],
-        schemaByVersion: {26: 8},
+        schemaByVersion: {26: 9},
       ).exporter.export(destDir: destDir);
 
       expect(stale.existsSync(), isFalse);
@@ -1075,7 +1075,7 @@ void main() {
             ],
           ),
         ],
-        schemaByVersion: {26: 8},
+        schemaByVersion: {26: 9},
       );
       await built.exporter.export(
         destDir: destDir,
@@ -1443,7 +1443,7 @@ void main() {
             'patch-v23-v27.db.zst': 5 << 20,
             'patch-v27-v28.db.zst': 64 << 10,
           },
-          schemaByVersion: unsupportedLatest ? {31: 8} : {},
+          schemaByVersion: unsupportedLatest ? {31: 9} : {},
           applyTime: rewriteScale,
         );
         await built.exporter.export(destDir: destDir);

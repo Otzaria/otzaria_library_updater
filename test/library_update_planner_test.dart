@@ -538,7 +538,7 @@ void main() {
         );
 
     test('לקוח סכמה 7 לוקח את ה-edge 6→7 כדלתא', () {
-      expect(kSupportedDbSchemaVersion, 7);
+      expect(kSupportedDbSchemaVersion, 8);
       final p = planV31(7, full: schema7Full);
       expect(p.kind, LibraryUpdatePlanKind.delta);
       expect(p.deltaSteps.single, same(edge));
