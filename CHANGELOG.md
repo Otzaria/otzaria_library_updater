@@ -17,6 +17,12 @@
   and check that `busy` is zero. Existing callers keep SQLite's checkpoint
   defaults.
 
+- `LibraryMirrorExporter.export` accepts `partsScratchDir`: split-DB parts are
+  downloaded there (e.g. an internal SSD) and the archive is joined onto the
+  output drive in one sequential write, so a portable drive no longer stores
+  the parts. Without room or write access the parts go beside the output as
+  before; the mirror's files and `releases.json` are unchanged.
+
 - `LibraryDbRecoveryService.beginApply`, `rollback` and `recoverIfNeeded`, and
   `OfflineLibraryDbRecoveryService.beginApply`, use asynchronous file I/O. The
   recovery marker is still flushed before the DB is renamed, but the write no

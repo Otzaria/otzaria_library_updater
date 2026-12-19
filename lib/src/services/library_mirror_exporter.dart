@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:http/http.dart' as http;
+import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../hashing/fast_sha256.dart';
@@ -171,6 +173,12 @@ class LibraryMirrorExporter {
   /// מחזיר `false` במצב אישי שבו אין גרסה חדשה מ-[fromVersion] — ואז המראה
   /// הקיימת אינה נגעת בכלל: היא עדיין תקפה, ומחיקת נכסיה הייתה מוחקת מראה
   /// שלמה רק בגלל שהמחשב הזה מעודכן.
+  ///
+  /// [partsScratchDir] — תיקייה על כונן מהיר (לא על ה-USB) שאליה יורדים חלקי
+  /// מסד מפוצל, כך שההרכבה קוראת משם וכותבת ל-[destDir] ברצף אחד: הכונן הנייד
+  /// נכתב פעם אחת במקום פעמיים, ולא נקרא כלל. אם אין בה מקום או שאי אפשר
+  /// ליצור אותה — החלקים יורדים ל-[destDir] כרגיל. הקובץ הסופי והמראה זהים
+  /// בשני המסלולים; חלקים שנשארו אחרי ביטול או כשל נשמרים בתיקייה הזו להמשך.
   Future<bool> export({
     required String destDir,
     bool allowPrerelease = true,
@@ -180,6 +188,7 @@ class LibraryMirrorExporter {
     void Function(int downloaded, int? total)? onBytesProgress,
     void Function(String warning)? onWarning,
     bool Function()? isCancelled,
+    String? partsScratchDir,
   }) async {
     final strings = LibraryUpdaterMessages.current;
     _rejectedSplits.addAll(_readRejectedSplits(destDir));
@@ -466,6 +475,11 @@ class LibraryMirrorExporter {
     }
 
     // DB מפוצל: המניפסט הוא מקור ה-sha256 של כל חלק ושל הקובץ המורכב.
+    final scratch = _usableScratch(
+      partsScratchDir,
+      plannedByRelease,
+      assetsRoot,
+    );
     final splits = <_SplitJob>[];
     for (final entry in plannedByRelease.entries) {
       for (final asset in entry.value) {
@@ -481,7 +495,9 @@ class LibraryMirrorExporter {
           asset: asset,
           manifest: split,
           dest: dest,
-          partsDir: splitPartsDir(dest),
+          partsDir: scratch == null
+              ? splitPartsDir(dest)
+              : _scratchPartsDir(scratch, dest),
         ));
       }
     }
@@ -520,6 +536,7 @@ class LibraryMirrorExporter {
       assetsRoot,
       plannedByRelease,
       verifiedSplitOutputs: {for (final split in assembled) split.dest},
+      scratchDir: scratch,
     );
 
     // מדווחים את היעד עוד לפני הנכס הראשון: אחרת מד ההתקדמות אינו יודע לכמה
@@ -660,6 +677,7 @@ class LibraryMirrorExporter {
         onBytesProgress: onBytesProgress,
         onWarning: onWarning,
         isCancelled: isCancelled,
+        partsScratchDir: partsScratchDir,
       );
     }
     // נבנה רק אחרי שכל ההורדות הצליחו — כשל של אחת זורק, ולכן כל נכס
@@ -748,9 +766,11 @@ class LibraryMirrorExporter {
     Directory assetsRoot,
     Map<LibraryRelease, List<ReleaseAsset>> planned, {
     required Set<String> verifiedSplitOutputs,
+    String? scratchDir,
   }) async {
     _connectionsAtPlanning.clear();
     var needed = 0;
+    var scratchNeeded = 0;
     for (final entry in planned.entries) {
       final tagDir = p.join(assetsRoot.path, _safeDirName(entry.key.tag));
       for (final asset in entry.value) {
@@ -774,12 +794,14 @@ class LibraryMirrorExporter {
             asset.id?.toString(),
           );
         } else {
-          final partsDir = splitPartsDir(existing.path);
+          final partsDir = scratchDir == null
+              ? splitPartsDir(existing.path)
+              : _scratchPartsDir(scratchDir, existing.path);
           for (final part in split.parts) {
             final file = File(p.join(partsDir, part.name));
             final partHave = file.existsSync() ? file.lengthSync() : 0;
             if (part.size > partHave) {
-              needed +=
+              final partNeeded =
                   part.size -
                   partHave +
                   await _segmentAssemblyOverhead(
@@ -789,21 +811,103 @@ class LibraryMirrorExporter {
                     part.sha256,
                     'part:${part.sha256}',
                   );
+              if (scratchDir == null) {
+                needed += partNeeded;
+              } else {
+                scratchNeeded += partNeeded;
+              }
             }
           }
         }
       }
     }
+    if (scratchDir != null) {
+      final scratchFree = _freeBytesFor(scratchDir);
+      // Equal free space is taken as one volume: its needs add up.
+      if (scratchFree != null && scratchFree == _freeBytesFor(destDir)) {
+        needed += scratchNeeded;
+      } else {
+        _throwIfLacksSpace(scratchDir, scratchNeeded);
+      }
+    }
+    _throwIfLacksSpace(destDir, needed);
+  }
+
+  void _throwIfLacksSpace(String dir, int needed) {
     if (needed == 0) return;
-    final free = _freeBytesFor(destDir);
+    final free = _freeBytesFor(dir);
     if (free == null || !DiskSpaceProbe.lacksSpace(free, needed)) return;
     throw StateError(
       LibraryUpdaterMessages.current.mirrorNotEnoughDiskSpace(
-        destDir,
+        dir,
         DiskSpaceProbe.formatBytes(needed),
         DiskSpaceProbe.formatBytes(free),
       ),
     );
+  }
+
+  /// [dir] if every split's missing parts (plus the largest, for segment
+  /// joining) fit there; null means download the parts beside the output.
+  String? _usableScratch(
+    String? dir,
+    Map<LibraryRelease, List<ReleaseAsset>> planned,
+    Directory assetsRoot,
+  ) {
+    if (dir == null) return null;
+    var needed = 0;
+    var largest = 0;
+    var anySplit = false;
+    for (final entry in planned.entries) {
+      for (final asset in entry.value) {
+        final split = asset.split;
+        if (split == null) continue;
+        anySplit = true;
+        final dest = p.join(
+          assetsRoot.path,
+          _safeDirName(entry.key.tag),
+          asset.name,
+        );
+        final partsDir = _scratchPartsDir(dir, dest);
+        for (final part in split.parts) {
+          final file = File(p.join(partsDir, part.name));
+          final have = file.existsSync() ? file.lengthSync() : 0;
+          if (part.size <= have) continue;
+          needed += part.size - have;
+          if (part.size > largest) largest = part.size;
+        }
+      }
+    }
+    if (!anySplit) return null;
+    try {
+      Directory(dir).createSync(recursive: true);
+      final probe = File(p.join(dir, '.write-probe-$pid'));
+      try {
+        probe.writeAsBytesSync([0]);
+      } finally {
+        if (probe.existsSync()) probe.deleteSync();
+      }
+    } on FileSystemException {
+      return null;
+    }
+    final free = _freeBytesFor(dir);
+    if (free != null && DiskSpaceProbe.lacksSpace(free, needed + largest)) {
+      return null;
+    }
+    return dir;
+  }
+
+  /// One stable directory per assembled output, so a rerun finds its parts.
+  static String _scratchPartsDir(String scratchDir, String assembledPath) =>
+      p.join(scratchDir, scratchKey(assembledPath));
+
+  /// Stable per-output directory name. Windows paths compare case-insensitively
+  /// and accept both separators, so they are normalized before hashing.
+  @visibleForTesting
+  static String scratchKey(String assembledPath, {p.Context? context}) {
+    final ctx = context ?? p.context;
+    var key = ctx.normalize(ctx.absolute(assembledPath));
+    if (ctx.style == p.Style.windows) key = key.toLowerCase();
+    return sha256.convert(utf8.encode(key)).toString().substring(0, 16);
   }
 
   /// קובץ שיורד בטווחים מחזיק בזמן הצירוף עותק נוסף של הטווח הגדול ביותר.
@@ -1689,12 +1793,16 @@ class LibraryMirrorExporter {
   }) async {
     final strings = LibraryUpdaterMessages.current;
     final manifest = split.manifest;
-    final tmp = File(p.join(split.partsDir, '${split.asset.name}.assembling'));
+    // The output is staged beside its destination so the final rename stays on
+    // one volume, even when the parts live on another.
+    final stageDir = splitPartsDir(split.dest);
+    final tmp = File(p.join(stageDir, '${split.asset.name}.assembling'));
     final hasher = Sha256Stream();
     final corruptParts = <String>[];
     RandomAccessFile? out;
     try {
       _throwIfCancelled(isCancelled);
+      await Directory(stageDir).create(recursive: true);
       out = await tmp.open(mode: FileMode.write);
       var written = 0;
       var lastPercent = -1;
@@ -1763,6 +1871,7 @@ class LibraryMirrorExporter {
       }
       if (hasher.close() != manifest.sha256) {
         await _deleteDirQuietly(split.partsDir);
+        await _deleteDirQuietly(stageDir);
         await _rejectSplit(destDir, manifest);
         return false;
       }
@@ -1787,6 +1896,13 @@ class LibraryMirrorExporter {
         await out?.close();
       } catch (_) {}
       await _deleteFileQuietlyAsync(tmp.path);
+      if (stageDir != split.partsDir) {
+        try {
+          await Directory(stageDir).delete();
+        } on FileSystemException {
+          // Not empty: it still holds parts or locks from another run.
+        }
+      }
       for (final name in corruptParts) {
         final path = p.join(split.partsDir, name);
         await _deleteFileQuietlyAsync(path);
@@ -1794,6 +1910,7 @@ class LibraryMirrorExporter {
       }
     }
     await _deleteDirQuietly(split.partsDir);
+    await _deleteDirQuietly(stageDir);
     return true;
   }
 
