@@ -6,6 +6,22 @@ import 'package:test/test.dart';
 import 'support/english_test_messages.dart';
 
 void main() {
+  test('sameVolume resolves missing children and directory aliases', () {
+    final tmp = Directory.systemTemp.createTempSync('volume_probe');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    expect(
+      DiskSpaceProbe.sameVolume(tmp.path, '${tmp.path}/missing/child'),
+      isTrue,
+    );
+    if (!Platform.isWindows) {
+      Link('${tmp.path}/alias').createSync(tmp.path);
+      expect(
+        DiskSpaceProbe.sameVolume(tmp.path, '${tmp.path}/alias/child'),
+        isTrue,
+      );
+    }
+  });
+
   group('isFatFileSystemName', () {
     test('FAT32 בשמות של Windows/macOS/Linux מזוהה', () {
       for (final name in ['FAT32', 'FAT', 'FAT16', 'msdos', 'vfat', ' fat ']) {

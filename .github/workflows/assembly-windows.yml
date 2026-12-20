@@ -21,6 +21,8 @@ jobs:
           test/split_source_alias_test.dart
           test/offline/split_assembly_safety_test.dart
           test/offline/split_full_db_test.dart
+          test/offline/split_parts_scratch_test.dart
+          test/disk_space_probe_test.dart
           -r expanded
       - name: Patch apply with concurrent WAL readers
         run: dart test test/patch_applier_test.dart --name "WAL checkpoint" -r expanded
