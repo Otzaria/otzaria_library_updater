@@ -29,6 +29,35 @@ abstract final class DiskSpaceProbe {
     return null;
   }
 
+  /// Whether two paths belong to the same volume, or null if unknown.
+  /// Compare stable volume identifiers rather than changing free-space counts.
+  static bool? sameVolume(String first, String second) {
+    String? identity(String path) {
+      final dir = _nearestExistingDir(path);
+      if (dir == null) return null;
+      final resolved = Directory(dir).resolveSymbolicLinksSync();
+      if (Platform.isWindows) return windowsVolumeIdentity(resolved);
+      if (Platform.isMacOS || Platform.isLinux) {
+        final result = Process.runSync('df', ['-kP', resolved]);
+        if (result.exitCode != 0) return null;
+        final lines = (result.stdout as String).trim().split('\n');
+        if (lines.length < 2) return null;
+        final fields = lines.last.trim().split(RegExp(r'\s+'));
+        if (fields.length < 6) return null;
+        return fields.first;
+      }
+      return null;
+    }
+
+    try {
+      final a = identity(first);
+      final b = identity(second);
+      return a == null || b == null ? null : a == b;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static String? _nearestExistingDir(String path) {
     var current =
         Directory(path).existsSync() ? Directory(path) : Directory(path).parent;

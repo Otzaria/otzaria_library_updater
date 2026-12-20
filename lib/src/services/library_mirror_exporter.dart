@@ -76,11 +76,13 @@ class LibraryMirrorExporter {
     required this.supportedDbSchemaVersion,
     DownloadScheduler? scheduler,
     int? Function(String path)? freeBytesFor,
+    bool? Function(String first, String second)? sameVolume,
     int maxConnections = PatchDownloader.defaultMaxConnections,
     int segmentThresholdBytes = PatchDownloader.defaultSegmentThresholdBytes,
     this.connectionsForAsset,
   }) : _scheduler = scheduler ?? DownloadScheduler(),
        _freeBytesFor = freeBytesFor ?? DiskSpaceProbe.freeBytesFor,
+       _sameVolume = sameVolume ?? DiskSpaceProbe.sameVolume,
        _client = client ?? GithubLibraryReleaseClient(),
        _ownsClient = client == null,
        _httpClient = httpClient ?? http.Client(),
@@ -151,6 +153,7 @@ class LibraryMirrorExporter {
   final DownloadScheduler _scheduler;
 
   final int? Function(String path) _freeBytesFor;
+  final bool? Function(String first, String second) _sameVolume;
 
   /// ההורדה עוברת דרך [PatchDownloader] ולא דרך `http` ישר. זה לא ניקיון קוד:
   /// המוריד הזה כבר מביא זמן קצוב, אימות גודל ו-sha256, חידוש הורדה (Range +
@@ -475,7 +478,7 @@ class LibraryMirrorExporter {
     }
 
     // DB מפוצל: המניפסט הוא מקור ה-sha256 של כל חלק ושל הקובץ המורכב.
-    final scratch = _usableScratch(
+    final scratch = await _usableScratch(
       partsScratchDir,
       plannedByRelease,
       assetsRoot,
@@ -504,7 +507,7 @@ class LibraryMirrorExporter {
 
     var doneAssets = 0;
     // מסד מפוצל שכבר הורכב ואומת בריצה קודמת אינו יורד שוב.
-    final assembled = <_SplitJob>{};
+    final assembled = <String>{};
     for (final split in splits) {
       _throwIfCancelled(isCancelled);
       if (await _downloader.verifyExistingFile(
@@ -521,7 +524,7 @@ class LibraryMirrorExporter {
         ),
         isCancelled: isCancelled,
       )) {
-        assembled.add(split);
+        assembled.add(split.dest);
         doneAssets++;
       } else {
         // הקובץ הקודם נשמר עד שהמחליף מוכן; סימון ישן אינו מאמת אותו.
@@ -531,13 +534,30 @@ class LibraryMirrorExporter {
       }
     }
 
-    await _ensureSpaceForPlan(
+    if (!await _ensureSpaceForPlan(
       destDir,
       assetsRoot,
       plannedByRelease,
-      verifiedSplitOutputs: {for (final split in assembled) split.dest},
+      verifiedSplitOutputs: assembled,
       scratchDir: scratch,
-    );
+    )) {
+      for (var i = 0; i < splits.length; i++) {
+        final split = splits[i];
+        splits[i] = (
+          release: split.release,
+          asset: split.asset,
+          manifest: split.manifest,
+          dest: split.dest,
+          partsDir: splitPartsDir(split.dest),
+        );
+      }
+      await _ensureSpaceForPlan(
+        destDir,
+        assetsRoot,
+        plannedByRelease,
+        verifiedSplitOutputs: assembled,
+      );
+    }
 
     // מדווחים את היעד עוד לפני הנכס הראשון: אחרת מד ההתקדמות אינו יודע לכמה
     // נכסים לחכות עד שהראשון (המסד המלא, ~1GB) מסתיים.
@@ -564,7 +584,7 @@ class LibraryMirrorExporter {
           continue;
         }
         final split = splits.firstWhere((s) => identical(s.asset, asset));
-        if (assembled.contains(split)) continue;
+        if (assembled.contains(split.dest)) continue;
         await Directory(split.partsDir).create(recursive: true);
         for (final part in split.manifest.parts) {
           jobs.add((
@@ -654,7 +674,7 @@ class LibraryMirrorExporter {
 
     var rejectedSplit = false;
     for (final split in splits) {
-      if (assembled.contains(split)) continue;
+      if (assembled.contains(split.dest)) continue;
       if (!await _assembleSplit(
         split,
         destDir: destDir,
@@ -761,7 +781,8 @@ class LibraryMirrorExporter {
 
   /// זורק כשידוע בוודאות שאין מקום להורדה שנותרה. מדידה שנכשלה אינה חוסמת —
   /// ראו [DiskSpaceProbe]. נכס שכבר על הדיסק נספר לפי מה שחסר בו בלבד.
-  Future<void> _ensureSpaceForPlan(
+  /// Returns false when scratch space is insufficient, so the caller replans.
+  Future<bool> _ensureSpaceForPlan(
     String destDir,
     Directory assetsRoot,
     Map<LibraryRelease, List<ReleaseAsset>> planned, {
@@ -821,16 +842,17 @@ class LibraryMirrorExporter {
         }
       }
     }
-    if (scratchDir != null) {
+    if (scratchDir != null && scratchNeeded > 0) {
       final scratchFree = _freeBytesFor(scratchDir);
-      // Equal free space is taken as one volume: its needs add up.
-      if (scratchFree != null && scratchFree == _freeBytesFor(destDir)) {
+      // Replan beside the output if the actual download/segment budget does
+      // not fit. Free-byte counts are snapshots, not volume identities.
+      if (DiskSpaceProbe.lacksSpace(scratchFree, scratchNeeded)) return false;
+      if (_sameVolume(scratchDir, destDir) == true) {
         needed += scratchNeeded;
-      } else {
-        _throwIfLacksSpace(scratchDir, scratchNeeded);
       }
     }
     _throwIfLacksSpace(destDir, needed);
+    return true;
   }
 
   void _throwIfLacksSpace(String dir, int needed) {
@@ -846,54 +868,45 @@ class LibraryMirrorExporter {
     );
   }
 
-  /// [dir] if every split's missing parts (plus the largest, for segment
-  /// joining) fit there; null means download the parts beside the output.
-  String? _usableScratch(
+  /// Probe the actual per-output directory, including cached-part access.
+  /// Space is checked later with the same segment plan used for downloading.
+  Future<String?> _usableScratch(
     String? dir,
     Map<LibraryRelease, List<ReleaseAsset>> planned,
     Directory assetsRoot,
-  ) {
+  ) async {
     if (dir == null) return null;
-    var needed = 0;
-    var largest = 0;
     var anySplit = false;
-    for (final entry in planned.entries) {
-      for (final asset in entry.value) {
-        final split = asset.split;
-        if (split == null) continue;
-        anySplit = true;
-        final dest = p.join(
-          assetsRoot.path,
-          _safeDirName(entry.key.tag),
-          asset.name,
-        );
-        final partsDir = _scratchPartsDir(dir, dest);
-        for (final part in split.parts) {
-          final file = File(p.join(partsDir, part.name));
-          final have = file.existsSync() ? file.lengthSync() : 0;
-          if (part.size <= have) continue;
-          needed += part.size - have;
-          if (part.size > largest) largest = part.size;
-        }
-      }
-    }
-    if (!anySplit) return null;
     try {
-      Directory(dir).createSync(recursive: true);
-      final probe = File(p.join(dir, '.write-probe-$pid'));
-      try {
-        probe.writeAsBytesSync([0]);
-      } finally {
-        if (probe.existsSync()) probe.deleteSync();
+      for (final entry in planned.entries) {
+        for (final asset in entry.value) {
+          final split = asset.split;
+          if (split == null) continue;
+          anySplit = true;
+          final dest = p.join(
+            assetsRoot.path,
+            _safeDirName(entry.key.tag),
+            asset.name,
+          );
+          final partsDir = Directory(_scratchPartsDir(dir, dest));
+          await partsDir.create(recursive: true);
+          // Unique name: never truncate a caller's existing probe file.
+          final probe = await partsDir.createTemp('.write-probe-');
+          try {
+            await File(p.join(probe.path, 'probe')).writeAsBytes([0]);
+            for (final part in split.parts) {
+              final file = File(p.join(partsDir.path, part.name));
+              if (await file.exists()) await file.length();
+            }
+          } finally {
+            await probe.delete(recursive: true);
+          }
+        }
       }
     } on FileSystemException {
       return null;
     }
-    final free = _freeBytesFor(dir);
-    if (free != null && DiskSpaceProbe.lacksSpace(free, needed + largest)) {
-      return null;
-    }
-    return dir;
+    return anySplit ? dir : null;
   }
 
   /// One stable directory per assembled output, so a rerun finds its parts.

@@ -56,3 +56,30 @@ String? windowsFileSystemName(String dir) {
     malloc.free(fsName);
   }
 }
+
+String? windowsVolumeIdentity(String dir) {
+  final kernel32 = DynamicLibrary.open('kernel32.dll');
+  final getVolumePathName = kernel32
+      .lookupFunction<
+        Int32 Function(Pointer<Utf16>, Pointer<Utf16>, Uint32),
+        int Function(Pointer<Utf16>, Pointer<Utf16>, int)
+      >('GetVolumePathNameW');
+  final getVolumeName = kernel32
+      .lookupFunction<
+        Int32 Function(Pointer<Utf16>, Pointer<Utf16>, Uint32),
+        int Function(Pointer<Utf16>, Pointer<Utf16>, int)
+      >('GetVolumeNameForVolumeMountPointW');
+  const capacity = 32768;
+  final pathPtr = dir.toNativeUtf16();
+  final root = malloc<Uint16>(capacity).cast<Utf16>();
+  final name = malloc<Uint16>(capacity).cast<Utf16>();
+  try {
+    if (getVolumePathName(pathPtr, root, capacity) == 0) return null;
+    if (getVolumeName(root, name, capacity) == 0) return null;
+    return name.toDartString().toLowerCase();
+  } finally {
+    malloc.free(pathPtr);
+    malloc.free(root);
+    malloc.free(name);
+  }
+}

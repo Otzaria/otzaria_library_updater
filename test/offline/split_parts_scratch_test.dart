@@ -24,6 +24,7 @@ class _Server {
       'v5': [3000, 1200],
     },
     this.freeBytes,
+    this.sameVolume,
   }) {
     var seed = 1;
     final releases = <Map<String, dynamic>>[];
@@ -94,6 +95,7 @@ class _Server {
   final parts = <String, List<Uint8List>>{};
   final wholes = <String, Uint8List>{};
   final int? Function(String path)? freeBytes;
+  final bool? Function(String first, String second)? sameVolume;
   late final http.Client client;
   final fetched = <String>[];
 
@@ -105,6 +107,7 @@ class _Server {
     client: GithubLibraryReleaseClient(httpClient: client),
     httpClient: client,
     freeBytesFor: freeBytes ?? (_) => null,
+    sameVolume: sameVolume ?? (_, _) => false,
   );
 }
 
@@ -139,8 +142,13 @@ void main() {
       'v5': [3000, 1200],
     },
     int? Function(String path)? freeBytes,
+    bool? Function(String first, String second)? sameVolume,
   }) {
-    final server = _Server(splits: splits, freeBytes: freeBytes);
+    final server = _Server(
+      splits: splits,
+      freeBytes: freeBytes,
+      sameVolume: sameVolume,
+    );
     addTearDown(server.client.close);
     return server;
   }
@@ -228,32 +236,35 @@ void main() {
     );
     expect(await run(server, scratchDir: scratch), isTrue);
     expect(File(finalPath()).readAsBytesSync(), server.wholes['v5']);
-    expect(Directory(scratch).listSync(recursive: true), isEmpty);
+    expect(leftovers(scratch), isEmpty);
   });
 
-  test('a scratch that loses its room after the decision fails clearly, '
-      'leaving the previous output untouched', () async {
-    var calls = 0;
-    final server = serve(
-      freeBytes: (path) => path.startsWith(scratch) && ++calls > 1 ? 100 : null,
-    );
-    final previous = Uint8List(server.wholes['v5']!.length)..fillRange(0, 9, 9);
-    File(finalPath())
-      ..createSync(recursive: true)
-      ..writeAsBytesSync(previous);
-    await expectLater(
-      run(server, scratchDir: scratch),
-      throwsA(
-        isA<StateError>().having(
-          (e) => e.message,
-          'message',
-          contains(scratch),
-        ),
-      ),
-    );
-    expect(server.fetchedParts, isEmpty);
-    expect(File(finalPath()).readAsBytesSync(), previous);
-  });
+  test(
+    'a scratch with just enough room uses the actual segment budget',
+    () async {
+      final probe = serve();
+      final room =
+          probe.wholes['v5']!.length + DiskSpaceProbe.defaultHeadroomBytes + 1;
+      final server = serve(
+        freeBytes: (path) => path.startsWith(scratch) ? room : null,
+      );
+      await interruptedAtJoin(server, scratchDir: scratch);
+      expect(leftovers(scratch), hasLength(4));
+      expect(File(finalPath()).existsSync(), isFalse);
+    },
+  );
+
+  test(
+    'different volumes with equal free bytes are budgeted separately',
+    () async {
+      final probe = serve();
+      final room =
+          probe.wholes['v5']!.length + DiskSpaceProbe.defaultHeadroomBytes + 1;
+      final server = serve(freeBytes: (_) => room);
+      expect(await run(server, scratchDir: scratch), isTrue);
+      expect(File(finalPath()).readAsBytesSync(), server.wholes['v5']);
+    },
+  );
 
   test(
     'a scratch on the output volume is charged together with the output',
@@ -265,7 +276,12 @@ void main() {
           probe.parts['v5']!.first.length +
           DiskSpaceProbe.defaultHeadroomBytes +
           1;
-      final server = serve(freeBytes: (_) => room);
+      var calls = 0;
+      final server = serve(
+        // Background writes can change consecutive readings on one volume.
+        freeBytes: (_) => room - calls++,
+        sameVolume: (_, _) => true,
+      );
       await expectLater(
         run(server, scratchDir: p.join(destDir, '.scratch')),
         throwsA(isA<StateError>()),
@@ -283,6 +299,26 @@ void main() {
     expect(File(finalPath()).readAsBytesSync(), server.wholes['v5']);
     expect(File(scratch).readAsStringSync(), 'in the way');
   });
+
+  test(
+    'an unwritable cached parts directory falls back',
+    () async {
+      final server = serve();
+      await interruptedAtJoin(server, scratchDir: scratch);
+      final dir = Directory(scratch).listSync().single.path;
+      expect(Process.runSync('chmod', ['555', dir]).exitCode, 0);
+      addTearDown(() => Process.runSync('chmod', ['755', dir]));
+      server.fetched.clear();
+      expect(await run(server, scratchDir: scratch), isTrue);
+      expect(File(finalPath()).readAsBytesSync(), server.wholes['v5']);
+      expect(server.fetchedParts, hasLength(2));
+    },
+    skip:
+        Platform.isWindows ||
+            (Process.runSync('id', ['-u']).stdout as String).trim() == '0'
+        ? 'permissions are not enforced here (Windows or root)'
+        : null,
+  );
 
   test(
     'a read-only scratch directory falls back',
