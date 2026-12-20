@@ -306,6 +306,9 @@ class PatchApplier {
   /// הקוראים עליו להריץ `PRAGMA wal_checkpoint(TRUNCATE)` בחיבור כתיבה
   /// ולוודא שעמודת `busy` היא 0 לפני העתקת קובץ ה-DB לבדו.
   /// ברירת המחדל משאירה את מדיניות ה-checkpoint הרגילה של SQLite.
+  ///
+  /// [maxDatabaseBytes] — תקרת גודל קובץ ה-DB (למשל מגבלת קובץ של FAT32).
+  /// החלה שחורגת ממנה נכשלת בתוך ה-transaction ב-SQLITE_FULL ומתגלגלת.
   PatchApplyResult apply({
     required String dbPath,
     required String patchPath,
@@ -319,6 +322,7 @@ class PatchApplier {
     int? verifyTotalBytesHint,
     Map<String, int>? verifyTableBytesHint,
     bool enablePartialTableVerification = false,
+    int? maxDatabaseBytes,
   }) => applyChain(
     dbPath: dbPath,
     steps: [(patchPath: patchPath, manifest: manifest)],
@@ -331,14 +335,16 @@ class PatchApplier {
     verifyTotalBytesHint: verifyTotalBytesHint,
     verifyTableBytesHint: verifyTableBytesHint,
     enablePartialTableVerification: enablePartialTableVerification,
+    maxDatabaseBytes: maxDatabaseBytes,
   );
 
   /// מחיל שרשרת [steps] רציפה של patches בטרנזקציה אחת: אימות `fromContentHash`
   /// של הצעד הראשון, החלת כל הצעדים לפי הסדר, ואימות `toContentHash` של האחרון
   /// רק פעם אחת לפני ה-COMMIT. כל כשל באמצע מחזיר את ה-DB כולו למצבו המקורי.
   ///
-  /// פרמטרי האימות וה-callbacks כמו ב-[apply]; הם מתייחסים לשרשרת כולה
-  /// ([onApplyProgress] מדווח על סך השורות של כל הצעדים). [onStepStart] נקרא
+  /// פרמטרי האימות, [maxDatabaseBytes] וה-callbacks כמו ב-[apply]; הם
+  /// מתייחסים לשרשרת כולה ([onApplyProgress] מדווח על סך השורות של כל
+  /// הצעדים). [onStepStart] נקרא
   /// עם אינדקס הצעד לפני החלתו. באימות חלקי, הטבלאות לאימות הן איחוד הטבלאות
   /// שנגע בהן כל צעד, והציפיות הן אלה של המניפסט האחרון.
   ///
@@ -357,6 +363,7 @@ class PatchApplier {
     int? verifyTotalBytesHint,
     Map<String, int>? verifyTableBytesHint,
     bool enablePartialTableVerification = false,
+    int? maxDatabaseBytes,
   }) {
     if (steps.isEmpty) {
       throw ArgumentError.value(steps, 'steps', 'must not be empty');
@@ -496,6 +503,12 @@ class PatchApplier {
 
       final plans = [for (final s in schemas) _planPatchChunks(db, s)];
       final progress = _ApplyProgress(plans, onApplyProgress);
+
+      if (maxDatabaseBytes != null) {
+        final pageSize =
+            db.select('PRAGMA page_size').first.values.first as int;
+        db.execute('PRAGMA max_page_count = ${maxDatabaseBytes ~/ pageSize}');
+      }
 
       // ── transaction ──
       db.execute('BEGIN');

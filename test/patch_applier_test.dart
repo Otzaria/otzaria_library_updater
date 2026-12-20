@@ -316,6 +316,74 @@ void main() {
       expect(_hashOf(base), beforeHash); // rollback שמר על המקור
     });
 
+    for (final journalMode in ['WAL', 'DELETE']) {
+      test('maxDatabaseBytes: חריגה → SQLITE_FULL וה-DB לא משתנה '
+          '($journalMode)', () {
+        final base = buildBaseDb(version: 1, sourceRows: [
+          [1, 'a'],
+        ]);
+        final setup = sqlite3.sqlite3.open(base);
+        setup.execute('PRAGMA journal_mode = $journalMode');
+        final pageSize =
+            setup.select('PRAGMA page_size').first.values.first as int;
+        final pages = setup.select('PRAGMA page_count').first.values.first as int;
+        setup.close();
+        final beforeHash = _hashOf(base);
+        final beforeSize = File(base).lengthSync();
+        final patch = buildPatchDb(from: 1, to: 2, upsertSource: [
+          for (var i = 2; i < 500; i++) [i, 'x' * 1000],
+        ]);
+        final manifest = _manifest(
+          from: 1,
+          to: 2,
+          fromHash: beforeHash,
+          toHash: 'unused',
+        );
+
+        expect(
+          () => _applier.apply(
+            dbPath: base,
+            patchPath: patch,
+            manifest: manifest,
+            maxDatabaseBytes: (pages + 2) * pageSize,
+          ),
+          throwsA(isA<sqlite3.SqliteException>()
+              .having((e) => e.resultCode, 'resultCode', 13)),
+        );
+        expect(_hashOf(base), beforeHash);
+        expect(File(base).lengthSync(), beforeSize);
+        expect(File('$base-journal').existsSync(), isFalse);
+      });
+    }
+
+    test('maxDatabaseBytes שמספיק אינו משנה את ההחלה', () {
+      final base = buildBaseDb(version: 1, sourceRows: [
+        [1, 'a'],
+      ]);
+      final patch = buildPatchDb(from: 1, to: 2, upsertSource: [
+        [2, 'b'],
+      ]);
+      final expected = buildBaseDb(version: 2, sourceRows: [
+        [1, 'a'],
+        [2, 'b'],
+      ]);
+      final manifest = _manifest(
+        from: 1,
+        to: 2,
+        fromHash: _hashOf(base),
+        toHash: _hashOf(expected),
+      );
+
+      final result = _applier.apply(
+        dbPath: base,
+        patchPath: patch,
+        manifest: manifest,
+        maxDatabaseBytes: 0xFFFFFFFF,
+      );
+
+      expect(result.resultHash, manifest.toContentHash);
+    });
+
     test('booksTouched נאסף מ-upserts ומ-deletes של book/line', () {
       final base = buildBaseDb(version: 1, sourceRows: []);
       final bdb = sqlite3.sqlite3.open(base);
