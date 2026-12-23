@@ -21,6 +21,9 @@ class _AssetServer {
   bool honorRange = true;
   Duration chunkDelay = Duration.zero;
 
+  /// מאפשר להחזיק גוף פתוח אחרי שהכותרות והחלק הראשון כבר נשלחו.
+  Future<void> Function()? afterFirstChunk;
+
   /// כמה בתים לשלוח לפני ניתוק; null — גוף מלא.
   int? Function(int start, int end, int requestIndex)? cutAfter;
 
@@ -131,6 +134,7 @@ class _AssetServer {
             : body.length;
         response.add(body.sublist(offset, next));
         await response.flush();
+        if (offset == 0) await afterFirstChunk?.call();
         if (chunkDelay > Duration.zero) await Future<void>.delayed(chunkDelay);
       }
       await response.close();
@@ -417,7 +421,16 @@ void main() {
   test(
     '206: ארבעה טווחים במקביל, קובץ תקין, בלי שאריות ובלי בית כפול',
     () async {
-      server.chunkDelay = const Duration(milliseconds: 2);
+      final allActive = Completer<void>();
+      addTearDown(() {
+        if (!allActive.isCompleted) allActive.complete();
+      });
+      server.afterFirstChunk = () {
+        if (server.active == 4 && !allActive.isCompleted) allActive.complete();
+        // ה-probe חייב לקבל כותרות לפני ששאר הטווחים מתחילים. מחזיקים
+        // את הגופים פתוחים אחריהן עד שכל ארבע הבקשות אכן חופפות.
+        return allActive.future;
+      };
       final progress = <(int, int?)>[];
       await download(
         downloader(),
