@@ -306,6 +306,13 @@ class PatchApplier {
   /// הקוראים עליו להריץ `PRAGMA wal_checkpoint(TRUNCATE)` בחיבור כתיבה
   /// ולוודא שעמודת `busy` היא 0 לפני העתקת קובץ ה-DB לבדו.
   /// ברירת המחדל משאירה את מדיניות ה-checkpoint הרגילה של SQLite.
+  ///
+  /// [maxDatabaseBytes] — תקרת גודל קובץ ה-DB (למשל מגבלת קובץ של FAT32).
+  /// חייב להיות חיובי ולפחות בגודל דף אחד של ה-DB, אחרת נזרק [ArgumentError].
+  /// התקרה מעוגלת מטה לדפים שלמים. אם ה-DB כבר גדול ממנה, SQLite מאפשר
+  /// עדכון ללא גידול אך חוסם גידול נוסף; הוא אינו מקטין מסד קיים.
+  /// ההגבלה חלה רק בחיבור הזה, ואינה מגבילה את קובץ ה-WAL.
+  /// החלה שחורגת ממנה נכשלת בתוך ה-transaction ב-SQLITE_FULL ומתגלגלת.
   PatchApplyResult apply({
     required String dbPath,
     required String patchPath,
@@ -319,6 +326,7 @@ class PatchApplier {
     int? verifyTotalBytesHint,
     Map<String, int>? verifyTableBytesHint,
     bool enablePartialTableVerification = false,
+    int? maxDatabaseBytes,
   }) => applyChain(
     dbPath: dbPath,
     steps: [(patchPath: patchPath, manifest: manifest)],
@@ -331,14 +339,16 @@ class PatchApplier {
     verifyTotalBytesHint: verifyTotalBytesHint,
     verifyTableBytesHint: verifyTableBytesHint,
     enablePartialTableVerification: enablePartialTableVerification,
+    maxDatabaseBytes: maxDatabaseBytes,
   );
 
   /// מחיל שרשרת [steps] רציפה של patches בטרנזקציה אחת: אימות `fromContentHash`
   /// של הצעד הראשון, החלת כל הצעדים לפי הסדר, ואימות `toContentHash` של האחרון
   /// רק פעם אחת לפני ה-COMMIT. כל כשל באמצע מחזיר את ה-DB כולו למצבו המקורי.
   ///
-  /// פרמטרי האימות וה-callbacks כמו ב-[apply]; הם מתייחסים לשרשרת כולה
-  /// ([onApplyProgress] מדווח על סך השורות של כל הצעדים). [onStepStart] נקרא
+  /// פרמטרי האימות, [maxDatabaseBytes] וה-callbacks כמו ב-[apply]; הם
+  /// מתייחסים לשרשרת כולה ([onApplyProgress] מדווח על סך השורות של כל
+  /// הצעדים). [onStepStart] נקרא
   /// עם אינדקס הצעד לפני החלתו. באימות חלקי, הטבלאות לאימות הן איחוד הטבלאות
   /// שנגע בהן כל צעד, והציפיות הן אלה של המניפסט האחרון.
   ///
@@ -357,9 +367,17 @@ class PatchApplier {
     int? verifyTotalBytesHint,
     Map<String, int>? verifyTableBytesHint,
     bool enablePartialTableVerification = false,
+    int? maxDatabaseBytes,
   }) {
     if (steps.isEmpty) {
       throw ArgumentError.value(steps, 'steps', 'must not be empty');
+    }
+    if (maxDatabaseBytes != null && maxDatabaseBytes <= 0) {
+      throw ArgumentError.value(
+        maxDatabaseBytes,
+        'maxDatabaseBytes',
+        'must be greater than zero',
+      );
     }
     if (steps.length > kMaxPatchesPerTransaction) {
       throw PatchApplyException(
@@ -413,6 +431,22 @@ class PatchApplier {
     var inTransaction = false;
     try {
       db.execute('PRAGMA busy_timeout = 5000');
+      if (maxDatabaseBytes != null) {
+        final pageSize =
+            db.select('PRAGMA main.page_size').single.values.single as int;
+        if (maxDatabaseBytes < pageSize) {
+          throw ArgumentError.value(
+            maxDatabaseBytes,
+            'maxDatabaseBytes',
+            'must be at least one database page ($pageSize bytes)',
+          );
+        }
+        // 0 כאן רק קורא את התקרה הקיימת ואינו מגביל גידול. אימות הקלט
+        // קודם גם ל-preflight, שעלול לסרוק מסד גדול לצורך אימות hash.
+        db.execute(
+          'PRAGMA main.max_page_count = ${maxDatabaseBytes ~/ pageSize}',
+        );
+      }
       // אכיפת FK פעילה (כמו צד הייצור). מחוץ ל-transaction — לא ניתן לשינוי
       // בתוך transaction. בתוך ה-transaction מוסיפים defer_foreign_keys.
       db.execute('PRAGMA foreign_keys = ON');
