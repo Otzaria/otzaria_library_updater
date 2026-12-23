@@ -130,13 +130,31 @@ void main() {
         [0, 1, 255],
         null
       ]);
+      // SQLite 3.55 שומר -0.0 בעמודת REAL; גרסאות קודמות הפכו אותו ל-0.0.
+      // ה-golden מקבע תוכן שנשמר, ולכן משתמש באפס חיובי מפורש.
       db.execute('INSERT INTO source VALUES (2,?,?,?,?)',
-          ['﻿רש״י', -0.0, <int>[], '']);
+          ['﻿רש״י', 0.0, <int>[], '']);
       expect(
         _hasher.compute(db, tableOrder: kHashTableOrderSchema2, rowOrder: null),
         '70723509e74ff527af77abb47c28c68b1f18d14375ff3d598882921fa4b4336b',
       );
       db.close();
+    });
+
+    test('REAL -0.0 מקודד לפי הסימן ש-SQLite שמר בפועל', () {
+      final db = sqlite3.sqlite3.openInMemory();
+      addTearDown(db.close);
+      db.execute('CREATE TABLE source (id INTEGER PRIMARY KEY, weight REAL)');
+      db.execute('INSERT INTO source VALUES (1, ?)', [-0.0]);
+      final stored = db.select('SELECT weight FROM source').single['weight'];
+      expect(stored, isA<double>().having((v) => v, 'value', 0.0));
+
+      final expected =
+          sha256.convert(referenceStream(db, kHashTableOrderSchema2)).toString();
+      expect(
+        _hasher.compute(db, tableOrder: kHashTableOrderSchema2, rowOrder: null),
+        expected,
+      );
     });
   });
 
