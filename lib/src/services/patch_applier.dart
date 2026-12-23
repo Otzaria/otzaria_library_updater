@@ -308,6 +308,10 @@ class PatchApplier {
   /// ברירת המחדל משאירה את מדיניות ה-checkpoint הרגילה של SQLite.
   ///
   /// [maxDatabaseBytes] — תקרת גודל קובץ ה-DB (למשל מגבלת קובץ של FAT32).
+  /// חייב להיות חיובי ולפחות בגודל דף אחד של ה-DB, אחרת נזרק [ArgumentError].
+  /// התקרה מעוגלת מטה לדפים שלמים. אם ה-DB כבר גדול ממנה, SQLite מאפשר
+  /// עדכון ללא גידול אך חוסם גידול נוסף; הוא אינו מקטין מסד קיים.
+  /// ההגבלה חלה רק בחיבור הזה, ואינה מגבילה את קובץ ה-WAL.
   /// החלה שחורגת ממנה נכשלת בתוך ה-transaction ב-SQLITE_FULL ומתגלגלת.
   PatchApplyResult apply({
     required String dbPath,
@@ -368,6 +372,13 @@ class PatchApplier {
     if (steps.isEmpty) {
       throw ArgumentError.value(steps, 'steps', 'must not be empty');
     }
+    if (maxDatabaseBytes != null && maxDatabaseBytes <= 0) {
+      throw ArgumentError.value(
+        maxDatabaseBytes,
+        'maxDatabaseBytes',
+        'must be greater than zero',
+      );
+    }
     if (steps.length > kMaxPatchesPerTransaction) {
       throw PatchApplyException(
         LibraryUpdaterMessages.current.patchChainMessages.chainTooLong(
@@ -420,6 +431,22 @@ class PatchApplier {
     var inTransaction = false;
     try {
       db.execute('PRAGMA busy_timeout = 5000');
+      if (maxDatabaseBytes != null) {
+        final pageSize =
+            db.select('PRAGMA main.page_size').single.values.single as int;
+        if (maxDatabaseBytes < pageSize) {
+          throw ArgumentError.value(
+            maxDatabaseBytes,
+            'maxDatabaseBytes',
+            'must be at least one database page ($pageSize bytes)',
+          );
+        }
+        // 0 כאן רק קורא את התקרה הקיימת ואינו מגביל גידול. אימות הקלט
+        // קודם גם ל-preflight, שעלול לסרוק מסד גדול לצורך אימות hash.
+        db.execute(
+          'PRAGMA main.max_page_count = ${maxDatabaseBytes ~/ pageSize}',
+        );
+      }
       // אכיפת FK פעילה (כמו צד הייצור). מחוץ ל-transaction — לא ניתן לשינוי
       // בתוך transaction. בתוך ה-transaction מוסיפים defer_foreign_keys.
       db.execute('PRAGMA foreign_keys = ON');
@@ -503,12 +530,6 @@ class PatchApplier {
 
       final plans = [for (final s in schemas) _planPatchChunks(db, s)];
       final progress = _ApplyProgress(plans, onApplyProgress);
-
-      if (maxDatabaseBytes != null) {
-        final pageSize =
-            db.select('PRAGMA page_size').first.values.first as int;
-        db.execute('PRAGMA max_page_count = ${maxDatabaseBytes ~/ pageSize}');
-      }
 
       // ── transaction ──
       db.execute('BEGIN');
