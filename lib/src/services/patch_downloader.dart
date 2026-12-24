@@ -805,7 +805,175 @@ class PatchDownloader {
     final joinedToken = resumeToken == null
         ? null
         : '$resumeToken|joined:${split.sha256}';
-    await _deleteFileQuietlyAsync(stagingPath);
+    if (await _adoptJoinedArchive(
+      split: split,
+      destPath: destPath,
+      resumeToken: resumeToken,
+      onProgress: onProgress,
+      onVerifyProgress: onVerifyProgress,
+      onExistingBytes: onExistingBytes,
+      onPartProgress: onPartProgress,
+      onPartExisting: onPartExisting,
+      isCancelled: isCancelled,
+    )) {
+      return;
+    }
+    final partPaths = await _downloadPartsLocked(
+      split: split,
+      destPath: destPath,
+      resumeToken: resumeToken,
+      onProgress: onProgress,
+      onVerifyProgress: onVerifyProgress,
+      onAssembleProgress: onAssembleProgress,
+      onExistingBytes: onExistingBytes,
+      onPartProgress: onPartProgress,
+      onPartExisting: onPartExisting,
+      isCancelled: isCancelled,
+    );
+
+    try {
+      final staged = await _joinPartsInIsolate(
+        partPaths,
+        destPath,
+        split.size,
+        split.sha256,
+        isCancelled,
+        onAssembleProgress,
+      );
+      if (joinedToken != null) {
+        // Write before committing so a sidecar failure cannot report failure
+        // after a valid archive has already been published.
+        await _writeSidecar(sidecarPath, joinedToken, null);
+      }
+      // The worker only stages output. Its progress has been drained before it
+      // returns, including callbacks that cancel a very short join. Check once
+      // more after asynchronous sidecar I/O, then start publication. A cancel
+      // arriving while the asynchronous rename is in flight cannot undo it.
+      _throwIfCancelled(isCancelled);
+      await File(staged).rename(destPath);
+    } catch (_) {
+      await _deleteFileQuietlyAsync(stagingPath);
+      await _deleteFileQuietlyAsync(sidecarPath);
+      rethrow;
+    }
+    // The rename is the commit point. No callbacks or cancellation checks may
+    // turn a successful publication into a reported cancellation afterwards.
+    await _deleteSplitParts(destPath, from: 0);
+  }
+
+  /// מוריד ומאמת את חלקי [split] כמו [downloadSplitToFile], בלי לחבר אותם:
+  /// מחזיר את הנתיבים שהשרשור שלהם לפי הסדר הוא הארכיון. כך הקורא קורא את
+  /// החלקים ישירות (למשל אל מפענח zstd) ואין עותק נוסף בגודל הארכיון בדיסק.
+  /// ארכיון מחובר ומאומת מריצה קודמת (של [downloadSplitToFile]) מאומץ, ואז
+  /// מוחזר `[destPath]` לבדו. כל חלק מאומת מול ה-sha256 שלו; גודל ו-sha256
+  /// של השלם — באחריות הקורא, על הבתים שהוא קורא. אחרי כשל שלהם (או ארכיון
+  /// שאינו מתפענח) יש לקרוא ל-[invalidateSplitParts], ואחרי שימוש מוצלח
+  /// ל-[deleteSplitDownload]. הנעילה משוחררת עם החזרת הנתיבים.
+  /// The caller must serialize reading and cleanup with further downloads to
+  /// this destination; the returned paths are not a lease on the part files.
+  Future<List<String>> downloadSplitParts({
+    required SplitAsset split,
+    required String destPath,
+    String? resumeToken,
+    void Function(int downloaded, int? total)? onProgress,
+    void Function(int verified, int total)? onVerifyProgress,
+    void Function(int done, int total)? onAssembleProgress,
+    void Function(int bytes)? onExistingBytes,
+    void Function(int part, int downloaded, int? total)? onPartProgress,
+    void Function(int part, int bytes)? onPartExisting,
+    bool Function()? isCancelled,
+  }) async {
+    _throwIfCancelled(isCancelled);
+    await _validateSplitLocalSources(split, destPath, isCancelled);
+    _throwIfCancelled(isCancelled);
+    final lock = _DestinationLock.acquire(destPath);
+    try {
+      if (await _adoptJoinedArchive(
+        split: split,
+        destPath: destPath,
+        resumeToken: resumeToken,
+        onProgress: onProgress,
+        onVerifyProgress: onVerifyProgress,
+        onExistingBytes: onExistingBytes,
+        onPartProgress: onPartProgress,
+        onPartExisting: onPartExisting,
+        isCancelled: isCancelled,
+      )) {
+        return [destPath];
+      }
+      return await _downloadPartsLocked(
+        split: split,
+        destPath: destPath,
+        resumeToken: resumeToken,
+        onProgress: onProgress,
+        onVerifyProgress: onVerifyProgress,
+        onAssembleProgress: onAssembleProgress,
+        onExistingBytes: onExistingBytes,
+        onPartProgress: onPartProgress,
+        onPartExisting: onPartExisting,
+        isCancelled: isCancelled,
+      );
+    } finally {
+      lock.release();
+    }
+  }
+
+  /// הארכיון שנקרא מחלקי [downloadSplitParts] לא עבר את בדיקת הגודל/sha256
+  /// של השלם, או לא התפענח: בתי החלקים נשמרים, אך סימוני האימות שלהם נמחקים
+  /// (כמו בכשל חיבור), כך שהריצה הבאה מאמתת כל חלק מחדש ומורידה רק חלק פגום
+  /// או חסר. ארכיון מחובר מריצה קודמת נמחק עם ה-sidecar שלו.
+  /// Fails with [PatchDownloadException] while a download holds the destination.
+  static Future<void> invalidateSplitParts(String destPath) async {
+    if (!await Directory(p.dirname(destPath)).exists()) return;
+    final lock = _DestinationLock.acquire(destPath);
+    try {
+      await _deleteFileQuietlyAsync(destPath);
+      await _deleteFileQuietlyAsync(resumeSidecarPath(destPath));
+      for (final path in await _listSplitParts(destPath)) {
+        if (path.endsWith('.resume')) {
+          await _deleteFileQuietlyAsync(path);
+        }
+      }
+    } finally {
+      lock.release();
+    }
+  }
+
+  /// מוחק את כל מה שהורדה מפוצלת אל [destPath] השאירה: הארכיון המחובר
+  /// (אם אומץ), החלקים וקבצי הצד שלהם. לקריאה אחרי שהארכיון שימש בהצלחה.
+  /// Includes segmented-transfer leftovers; lock files are always retained.
+  /// Fails with [PatchDownloadException] while a download holds the destination.
+  static Future<void> deleteSplitDownload(String destPath) async {
+    if (!await Directory(p.dirname(destPath)).exists()) return;
+    final lock = _DestinationLock.acquire(destPath);
+    try {
+      await _deleteFileQuietlyAsync(destPath);
+      await _deleteFileQuietlyAsync(resumeSidecarPath(destPath));
+      await _deleteFileQuietlyAsync('$destPath.joining');
+      await _deleteSplitParts(destPath, from: 0);
+    } finally {
+      lock.release();
+    }
+  }
+
+  /// מאמץ ארכיון מחובר ומאומת מריצה קודמת ומוחק את שרידי החלקים; אחרת מוחק
+  /// את הארכיון הישן, את ה-sidecar שלו ושרידי חלקים מעבר לפיצול הנוכחי.
+  Future<bool> _adoptJoinedArchive({
+    required SplitAsset split,
+    required String destPath,
+    String? resumeToken,
+    void Function(int downloaded, int? total)? onProgress,
+    void Function(int verified, int total)? onVerifyProgress,
+    void Function(int bytes)? onExistingBytes,
+    void Function(int part, int downloaded, int? total)? onPartProgress,
+    void Function(int part, int bytes)? onPartExisting,
+    bool Function()? isCancelled,
+  }) async {
+    final sidecarPath = resumeSidecarPath(destPath);
+    final joinedToken = resumeToken == null
+        ? null
+        : '$resumeToken|joined:${split.sha256}';
+    await _deleteFileQuietlyAsync('$destPath.joining');
     _throwIfCancelled(isCancelled);
 
     if (joinedToken != null &&
@@ -825,7 +993,7 @@ class PatchDownloader {
           ) ==
           split.sha256) {
         await _deleteSplitParts(destPath, from: 0);
-        return;
+        return true;
       }
     }
     await _deleteRequired(
@@ -834,7 +1002,23 @@ class PatchDownloader {
     );
     await _deleteFileQuietlyAsync(sidecarPath);
     await _deleteSplitParts(destPath, from: split.parts.length);
+    return false;
+  }
 
+  /// מוריד כל חלק דרך [downloadToFile] (resume ו-sha256 לכל חלק) ומחזיר את
+  /// נתיבי החלקים לפי הסדר.
+  Future<List<String>> _downloadPartsLocked({
+    required SplitAsset split,
+    required String destPath,
+    String? resumeToken,
+    void Function(int downloaded, int? total)? onProgress,
+    void Function(int verified, int total)? onVerifyProgress,
+    void Function(int done, int total)? onAssembleProgress,
+    void Function(int bytes)? onExistingBytes,
+    void Function(int part, int downloaded, int? total)? onPartProgress,
+    void Function(int part, int bytes)? onPartExisting,
+    bool Function()? isCancelled,
+  }) async {
     var completed = 0;
     final baselines = List<int>.filled(split.parts.length, 0);
     for (var i = 0; i < split.parts.length; i++) {
@@ -870,46 +1054,32 @@ class PatchDownloader {
       completed += part.size;
     }
     _throwIfCancelled(isCancelled);
-
-    try {
-      final staged = await _joinPartsInIsolate(
-        [
-          for (var i = 0; i < split.parts.length; i++)
-            splitPartPath(destPath, i),
-        ],
-        destPath,
-        split.size,
-        split.sha256,
-        isCancelled,
-        onAssembleProgress,
-      );
-      if (joinedToken != null) {
-        // Write before committing so a sidecar failure cannot report failure
-        // after a valid archive has already been published.
-        await _writeSidecar(sidecarPath, joinedToken, null);
-      }
-      // The worker only stages output. Its progress has been drained before it
-      // returns, including callbacks that cancel a very short join. Check once
-      // more after asynchronous sidecar I/O, then start publication. A cancel
-      // arriving while the asynchronous rename is in flight cannot undo it.
-      _throwIfCancelled(isCancelled);
-      await File(staged).rename(destPath);
-    } catch (_) {
-      await _deleteFileQuietlyAsync(stagingPath);
-      await _deleteFileQuietlyAsync(sidecarPath);
-      rethrow;
-    }
-    // The rename is the commit point. No callbacks or cancellation checks may
-    // turn a successful publication into a reported cancellation afterwards.
-    await _deleteSplitParts(destPath, from: 0);
+    return [
+      for (var i = 0; i < split.parts.length; i++) splitPartPath(destPath, i),
+    ];
   }
 
   /// מוחק חלקים (ואת קבצי הצד שלהם) מהאינדקס [from] והלאה.
-  Future<void> _deleteSplitParts(String destPath, {required int from}) async {
+  static Future<void> _deleteSplitParts(
+    String destPath, {
+    required int from,
+  }) async {
+    // Finish enumeration before mutating the directory: listings need not be
+    // snapshots, and deleting during traversal can skip entries on Windows.
+    for (final path in await _listSplitParts(destPath, from: from)) {
+      await _deleteFileQuietlyAsync(path);
+    }
+  }
+
+  /// החלקים של [destPath], קבצי הצד ושאריות הטווחים, מהאינדקס [from] והלאה.
+  static Future<List<String>> _listSplitParts(
+    String destPath, {
+    int from = 0,
+  }) async {
     final dir = Directory(p.dirname(destPath));
     final pattern = RegExp(
       '^${RegExp.escape(p.basename(destPath))}'
-      r'\.part-(\d+)(\.resume)?$',
+      r'\.part-(\d+)(?:\.resume|\.segments(?:\.tmp)?|\.seg-\d+)?$',
     );
     final paths = <String>[];
     try {
@@ -921,11 +1091,7 @@ class PatchDownloader {
         }
       }
     } catch (_) {}
-    // Finish enumeration before mutating the directory: listings need not be
-    // snapshots, and deleting during traversal can skip entries on Windows.
-    for (final path in paths) {
-      await _deleteFileQuietlyAsync(path);
-    }
+    return paths;
   }
 
   /// זורם את גוף התגובה אל [file], תוך המשך מ-[offset] בעזרת `Range`, ומחזיר
