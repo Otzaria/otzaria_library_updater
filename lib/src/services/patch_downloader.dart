@@ -869,6 +869,8 @@ class PatchDownloader {
   /// של השלם — באחריות הקורא, על הבתים שהוא קורא. אחרי כשל שלהם (או ארכיון
   /// שאינו מתפענח) יש לקרוא ל-[invalidateSplitParts], ואחרי שימוש מוצלח
   /// ל-[deleteSplitDownload]. הנעילה משוחררת עם החזרת הנתיבים.
+  /// The caller must serialize reading and cleanup with further downloads to
+  /// this destination; the returned paths are not a lease on the part files.
   Future<List<String>> downloadSplitParts({
     required SplitAsset split,
     required String destPath,
@@ -920,23 +922,38 @@ class PatchDownloader {
   /// של השלם, או לא התפענח: בתי החלקים נשמרים, אך סימוני האימות שלהם נמחקים
   /// (כמו בכשל חיבור), כך שהריצה הבאה מאמתת כל חלק מחדש ומורידה רק חלק פגום
   /// או חסר. ארכיון מחובר מריצה קודמת נמחק עם ה-sidecar שלו.
+  /// Fails with [PatchDownloadException] while a download holds the destination.
   static Future<void> invalidateSplitParts(String destPath) async {
-    await _deleteFileQuietlyAsync(destPath);
-    await _deleteFileQuietlyAsync(resumeSidecarPath(destPath));
-    for (final part in await _listSplitParts(destPath)) {
-      if (!part.endsWith('.resume')) {
-        await _deleteFileQuietlyAsync(resumeSidecarPath(part));
+    if (!await Directory(p.dirname(destPath)).exists()) return;
+    final lock = _DestinationLock.acquire(destPath);
+    try {
+      await _deleteFileQuietlyAsync(destPath);
+      await _deleteFileQuietlyAsync(resumeSidecarPath(destPath));
+      for (final path in await _listSplitParts(destPath)) {
+        if (path.endsWith('.resume')) {
+          await _deleteFileQuietlyAsync(path);
+        }
       }
+    } finally {
+      lock.release();
     }
   }
 
   /// מוחק את כל מה שהורדה מפוצלת אל [destPath] השאירה: הארכיון המחובר
   /// (אם אומץ), החלקים וקבצי הצד שלהם. לקריאה אחרי שהארכיון שימש בהצלחה.
+  /// Includes segmented-transfer leftovers; lock files are always retained.
+  /// Fails with [PatchDownloadException] while a download holds the destination.
   static Future<void> deleteSplitDownload(String destPath) async {
-    await _deleteFileQuietlyAsync(destPath);
-    await _deleteFileQuietlyAsync(resumeSidecarPath(destPath));
-    await _deleteFileQuietlyAsync('$destPath.joining');
-    await _deleteSplitParts(destPath, from: 0);
+    if (!await Directory(p.dirname(destPath)).exists()) return;
+    final lock = _DestinationLock.acquire(destPath);
+    try {
+      await _deleteFileQuietlyAsync(destPath);
+      await _deleteFileQuietlyAsync(resumeSidecarPath(destPath));
+      await _deleteFileQuietlyAsync('$destPath.joining');
+      await _deleteSplitParts(destPath, from: 0);
+    } finally {
+      lock.release();
+    }
   }
 
   /// מאמץ ארכיון מחובר ומאומת מריצה קודמת ומוחק את שרידי החלקים; אחרת מוחק
@@ -1054,7 +1071,7 @@ class PatchDownloader {
     }
   }
 
-  /// החלקים של [destPath] וקבצי ה-`.resume` שלהם, מהאינדקס [from] והלאה.
+  /// החלקים של [destPath], קבצי הצד ושאריות הטווחים, מהאינדקס [from] והלאה.
   static Future<List<String>> _listSplitParts(
     String destPath, {
     int from = 0,
@@ -1062,7 +1079,7 @@ class PatchDownloader {
     final dir = Directory(p.dirname(destPath));
     final pattern = RegExp(
       '^${RegExp.escape(p.basename(destPath))}'
-      r'\.part-(\d+)(\.resume)?$',
+      r'\.part-(\d+)(?:\.resume|\.segments(?:\.tmp)?|\.seg-\d+)?$',
     );
     final paths = <String>[];
     try {

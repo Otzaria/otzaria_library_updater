@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -221,5 +222,119 @@ void main() {
     File('$dest.joining').writeAsBytesSync([1]);
     await PatchDownloader.deleteSplitDownload(dest);
     expect(names().where((n) => !n.endsWith('.lock')), isEmpty);
+  });
+
+  for (final cleanup in {
+    'invalidateSplitParts': PatchDownloader.invalidateSplitParts,
+    'deleteSplitDownload': PatchDownloader.deleteSplitDownload,
+  }.entries) {
+    for (final joined in [false, true]) {
+      test('${cleanup.key} rejects an active ${joined ? 'joined' : 'parts'} '
+          'download without changing its files', () async {
+        final secondPartStarted = Completer<void>();
+        final finishSecondPart = Completer<void>();
+        final downloader = PatchDownloader(
+          decompress: (c) async => c,
+          networkRetryDelays: const [],
+          httpClient: MockClient.streaming((request, _) async {
+            final index = int.parse(request.url.path.split('part-').last);
+            if (index == 1) {
+              secondPartStarted.complete();
+              await finishSecondPart.future;
+            }
+            return http.StreamedResponse(
+              Stream.value(_parts[index]),
+              200,
+              contentLength: _parts[index].length,
+              headers: {'etag': '"p$index"'},
+            );
+          }),
+        );
+        final operation = joined
+            ? downloader.downloadSplitToFile(
+                split: _split(),
+                destPath: dest,
+                resumeToken: 'v44',
+              )
+            : downloader.downloadSplitParts(
+                split: _split(),
+                destPath: dest,
+                resumeToken: 'v44',
+              );
+        // Attach an error handler immediately, including on assertion failure.
+        final finished = operation.then<Object?>((value) => value);
+        await secondPartStarted.future;
+        final before = {
+          for (final entity in tmp.listSync().whereType<File>())
+            entity.path: entity.readAsBytesSync(),
+        };
+        try {
+          await expectLater(
+            cleanup.value(dest),
+            throwsA(isA<PatchDownloadException>()),
+          );
+          for (final entry in before.entries) {
+            expect(File(entry.key).readAsBytesSync(), entry.value);
+          }
+        } finally {
+          finishSecondPart.complete();
+          await finished;
+          downloader.dispose();
+        }
+        expect(
+          joined
+              ? File(dest).readAsBytesSync()
+              : concat([
+                  for (var i = 0; i < 3; i++)
+                    PatchDownloader.splitPartPath(dest, i),
+                ]),
+          _full,
+        );
+        // The cleanup call releases its lock, too.
+        await cleanup.value(dest);
+      });
+    }
+
+    test(
+      '${cleanup.key} is harmless after the download directory is gone',
+      () async {
+        await cleanup.value('${tmp.path}/missing/archive.zst');
+        expect(Directory('${tmp.path}/missing').existsSync(), isFalse);
+      },
+    );
+  }
+
+  test('deleteSplitDownload removes orphaned segmented parts, retaining locks '
+      'and unrelated files', () async {
+    final orphan = PatchDownloader.splitPartPath(dest, 7);
+    for (final suffix in [
+      '.resume',
+      '.segments',
+      '.segments.tmp',
+      '.seg-1',
+      '.seg-2',
+      '.lock',
+    ]) {
+      File('$orphan$suffix').writeAsStringSync('leftover');
+    }
+    final other = File('$dest.other.part-007.seg-1')..writeAsStringSync('keep');
+    await PatchDownloader.deleteSplitDownload(dest);
+    expect(
+      names(),
+      containsAll([
+        '${orphan.split('/').last}.lock',
+        other.uri.pathSegments.last,
+      ]),
+    );
+    expect(names().where((n) => !n.endsWith('.lock')), [
+      other.uri.pathSegments.last,
+    ]);
+  });
+
+  test('invalidateSplitParts removes orphaned verification sidecars', () async {
+    final orphan = PatchDownloader.splitPartPath(dest, 7);
+    File('$orphan.resume').writeAsStringSync('old verification marker');
+    await PatchDownloader.invalidateSplitParts(dest);
+    expect(File('$orphan.resume').existsSync(), isFalse);
   });
 }

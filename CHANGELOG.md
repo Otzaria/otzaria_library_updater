@@ -14,6 +14,10 @@
   `PatchDownloader.deleteSplitDownload` removes the parts. A joined archive
   left by an earlier `downloadSplitToFile` run is still adopted (returned as
   the only path). `downloadSplitToFile` is unchanged.
+  Cleanup takes the destination lock and rejects concurrent downloads;
+  deletion includes abandoned segmented-transfer files and preserves lock
+  files. Callers must serialize consumption of the returned paths with any
+  subsequent download or cleanup for that destination.
 
 - `PatchApplyResult.booksTouched` no longer lists a book whose `upsert_book`
   row changes only display-only columns (`kBookDisplayOnlyColumns`:
