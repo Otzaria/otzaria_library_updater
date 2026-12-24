@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `PatchDownloader.downloadSplitParts` downloads and verifies the parts of a
+  split asset like `downloadSplitToFile` (same lock, resume tokens, progress
+  and cancellation), but does not join them: it returns the part paths, whose
+  concatenation in order is the archive. A caller that streams the parts
+  straight into its decoder saves a full copy of the archive (2.17 GB for the
+  library DB) and its extra disk space. The whole-archive size and sha256 are
+  checked by the caller on the bytes it reads; after a mismatch
+  `PatchDownloader.invalidateSplitParts` keeps the part bytes but drops their
+  verification markers (as a failed join does), and after use
+  `PatchDownloader.deleteSplitDownload` removes the parts. A joined archive
+  left by an earlier `downloadSplitToFile` run is still adopted (returned as
+  the only path). `downloadSplitToFile` is unchanged.
+
 - `PatchApplyResult.booksTouched` no longer lists a book whose `upsert_book`
   row changes only display-only columns (`kBookDisplayOnlyColumns`:
   `orderIndex`, `leadsShelf`). These columns set the library tree's order and
