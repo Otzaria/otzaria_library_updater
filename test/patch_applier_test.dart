@@ -510,42 +510,44 @@ void main() {
       expect(result.hasChangesOutsideBooksTouched, isFalse);
     });
 
-    test('booksTouched: ADD COLUMN של leadsShelf (סכמה 8) אינו מאנדקס מחדש', () {
-      final base = buildBaseDb(version: 1, sourceRows: []);
-      final bdb = sqlite3.sqlite3.open(base);
-      bdb.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT)');
-      bdb.execute("INSERT INTO book VALUES (1,'א'),(2,'ב')");
-      bdb.close();
+    for (final column in const ['leadsShelf', 'unlisted']) {
+      test('booksTouched: ADD COLUMN של $column (סכמה 8) אינו מאנדקס מחדש', () {
+        final base = buildBaseDb(version: 1, sourceRows: []);
+        final bdb = sqlite3.sqlite3.open(base);
+        bdb.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT)');
+        bdb.execute("INSERT INTO book VALUES (1,'א'),(2,'ב')");
+        bdb.close();
 
-      final patch = buildPatchDb(from: 1, to: 2, migrations: const [
-        'ALTER TABLE "book" ADD COLUMN "leadsShelf" INTEGER NOT NULL DEFAULT 0',
-      ]);
-      final pdb = sqlite3.sqlite3.open(patch);
-      pdb.execute('CREATE TABLE upsert_book (id INTEGER PRIMARY KEY, '
-          'title TEXT, leadsShelf INTEGER)');
-      pdb.execute("INSERT INTO upsert_book VALUES (1,'א',1)");
-      pdb.close();
+        final patch = buildPatchDb(from: 1, to: 2, migrations: [
+          'ALTER TABLE "book" ADD COLUMN "$column" INTEGER NOT NULL DEFAULT 0',
+        ]);
+        final pdb = sqlite3.sqlite3.open(patch);
+        pdb.execute('CREATE TABLE upsert_book (id INTEGER PRIMARY KEY, '
+            'title TEXT, $column INTEGER)');
+        pdb.execute("INSERT INTO upsert_book VALUES (1,'א',1)");
+        pdb.close();
 
-      final expected = buildBaseDb(version: 2, sourceRows: []);
-      final edb = sqlite3.sqlite3.open(expected);
-      edb.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT, '
-          'leadsShelf INTEGER NOT NULL DEFAULT 0)');
-      edb.execute("INSERT INTO book VALUES (1,'א',1),(2,'ב',0)");
-      edb.close();
+        final expected = buildBaseDb(version: 2, sourceRows: []);
+        final edb = sqlite3.sqlite3.open(expected);
+        edb.execute('CREATE TABLE book (id INTEGER PRIMARY KEY, title TEXT, '
+            '$column INTEGER NOT NULL DEFAULT 0)');
+        edb.execute("INSERT INTO book VALUES (1,'א',1),(2,'ב',0)");
+        edb.close();
 
-      final result = _applier.apply(
-        dbPath: base,
-        patchPath: patch,
-        manifest: _manifest(
-          from: 1,
-          to: 2,
-          fromHash: _hashOf(base),
-          toHash: _hashOf(expected),
-        ),
-      );
-      expect(result.migrations, 1);
-      expect(result.booksTouched, isEmpty);
-    });
+        final result = _applier.apply(
+          dbPath: base,
+          patchPath: patch,
+          manifest: _manifest(
+            from: 1,
+            to: 2,
+            fromHash: _hashOf(base),
+            toHash: _hashOf(expected),
+          ),
+        );
+        expect(result.migrations, 1);
+        expect(result.booksTouched, isEmpty);
+      });
+    }
 
     test('booksTouched ממפה שינוי תוכן בלבד ב-line_content (סכמה 6)', () {
       void createTables(sqlite3.Database db) {

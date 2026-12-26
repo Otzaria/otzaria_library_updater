@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `kBookDisplayOnlyColumns` also contains `unlisted` (schema 8,
+  `book.unlisted`: 0 = listed, 1 = kept out of the library tree and the
+  reference finder, 2 = also out of the search index), so a delta that only adds
+  the column or marks a book does not re-index it. The app itself compares its
+  index with the catalog: it drops a book that became level 2, and adds one that
+  left it when its index is next updated.
+
 - `PatchDownloader.downloadSplitParts` downloads and verifies the parts of a
   split asset like `downloadSplitToFile` (same lock, resume tokens, progress
   and cancellation), but does not join them: it returns the part paths, whose
