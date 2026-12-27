@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `LibraryUpdateDiscovery.discover(localVersion: …)` skips the delta manifests
+  whose file name says they start before the local version. No update route can
+  use them, so the plan is the same. A library that is already up to date
+  downloads no manifest at all, instead of every manifest ever published (102
+  sequential downloads, 37 seconds, on a first check of v44). Without the
+  argument nothing changes.
+
 - `PatchDownloader.downloadSplitParts` downloads and verifies the parts of a
   split asset like `downloadSplitToFile` (same lock, resume tokens, progress
   and cancellation), but does not join them: it returns the part paths, whose

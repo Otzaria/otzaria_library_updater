@@ -167,9 +167,10 @@ void main() {
       },
     ]);
 
-    GithubLibraryReleaseClient buildClient() {
+    GithubLibraryReleaseClient buildClient({List<String>? requests}) {
       final mock = MockClient((request) async {
         final url = request.url.toString();
+        requests?.add(url);
         if (url.contains('/releases?') || url.endsWith('/releases')) {
           return http.Response(releasesJson, 200);
         }
@@ -207,6 +208,47 @@ void main() {
           result.latestFullDbAsset?.downloadUrl, 'https://x/v3/seforim.db.zst');
       expect(result.latestReleaseTag, 'v3');
     });
+
+    for (final (local, expected) in [
+      (1, ['1-2', '1-3', '2-3']),
+      (2, ['2-3']),
+      (3, <String>[]),
+    ]) {
+      test('גרסה מקומית $local: יורדים רק ה-manifests שמתחילים ממנה והלאה',
+          () async {
+        final requests = <String>[];
+        final client = buildClient(requests: requests);
+        final result = await LibraryUpdateDiscovery(client: client)
+            .discover(allowPrerelease: false, localVersion: local);
+
+        expect(requests.where((u) => u.endsWith('.manifest.json')),
+            hasLength(expected.length));
+        expect(
+          result.edges.map((e) => '${e.fromVersion}-${e.toVersion}').toSet(),
+          expected.toSet(),
+        );
+
+        final full = await LibraryUpdateDiscovery(client: buildClient())
+            .discover(allowPrerelease: false);
+        LibraryUpdatePlan planOf(LibraryDiscoveryResult r) =>
+            const LibraryUpdatePlanner().plan(
+              localVersion: local,
+              localSchemaVersion: 1,
+              hasLocalVersionMeta: true,
+              latestVersion: r.latestVersion,
+              latestDbSchemaVersion: r.latestDbSchemaVersion,
+              edges: r.edges,
+              latestFullDbAsset: r.latestFullDbAsset,
+              latestReleaseTag: r.latestReleaseTag,
+            );
+        final plan = planOf(result);
+        final fullPlan = planOf(full);
+        expect(plan.kind, fullPlan.kind);
+        expect(plan.targetVersion, 3);
+        expect(plan.deltaSteps.map((e) => e.manifestUrl),
+            fullPlan.deltaSteps.map((e) => e.manifestUrl));
+      });
+    }
 
     test('release חדש עם DB מלא בלבד (ללא patches) נחשב latest', () async {
       // v4 יצא עם seforim.db.zst בלבד; latestVersion חייב להיות 4, לא 3.

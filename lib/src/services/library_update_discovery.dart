@@ -62,8 +62,12 @@ class LibraryUpdateDiscovery {
   }
 
   /// סורק את כל ה-releases ומחזיר את ה-edges, הגרסה האחרונה וה-DB המלא.
+  ///
+  /// [localVersion] — גרסת ה-DB המקומי, אם ידועה: מסלול עדכון מתחיל ממנה, ולכן
+  /// manifest ששמו מעיד על patch מגרסה ישנה יותר אינו יורד ואינו ב-edges.
   Future<LibraryDiscoveryResult> discover({
     required bool allowPrerelease,
+    int? localVersion,
   }) async {
     final releases = eligibleReleases(
       await client.fetchReleases(),
@@ -73,6 +77,12 @@ class LibraryUpdateDiscovery {
     final edges = <PatchEdge>[];
     for (final release in releases) {
       for (final manifestAsset in release.deltaManifestAssets) {
+        final name = _manifestVersionPattern.firstMatch(manifestAsset.name);
+        if (localVersion != null &&
+            name != null &&
+            int.parse(name.group(1)!) < localVersion) {
+          continue;
+        }
         final edge = await _buildEdge(release, manifestAsset);
         if (edge != null) edges.add(edge);
       }
