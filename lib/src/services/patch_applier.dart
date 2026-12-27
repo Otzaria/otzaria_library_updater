@@ -32,9 +32,14 @@ const Set<String> kBooksTouchedTables = {
   'book_acronym',
 };
 
-/// עמודות book שמשפיעות רק על סידור העץ ולא על אינדקס החיפוש: ספר ששורת ה-upsert
-/// שלו שונה רק בהן אינו נכנס ל-[PatchApplyResult.booksTouched] (אחרת ייאונדקס מחדש).
-const Set<String> kBookDisplayOnlyColumns = {'orderIndex', 'leadsShelf'};
+/// עמודות book שמשפיעות על תצוגת העץ ולא על תוכן האינדקס: ספר ששורת ה-upsert שלו
+/// שונה רק בהן אינו נכנס ל-[PatchApplyResult.booksTouched] (אחרת ייאונדקס מחדש).
+/// גם ספר עם `unlisted` = 2 נשאר באינדקס; האפליקציה מסננת אותו בזמן החיפוש.
+const Set<String> kBookDisplayOnlyColumns = {
+  'orderIndex',
+  'leadsShelf',
+  'unlisted',
+};
 
 /// גודל מנת ה-upsert/delete בשורות. ראו [PatchApplier.applyChunkSize].
 const int kDefaultApplyChunkSize = 50000;
