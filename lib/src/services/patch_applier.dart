@@ -34,7 +34,7 @@ const Set<String> kBooksTouchedTables = {
 
 /// עמודות book שמשפיעות על תצוגת העץ ולא על תוכן האינדקס: ספר ששורת ה-upsert שלו
 /// שונה רק בהן אינו נכנס ל-[PatchApplyResult.booksTouched] (אחרת ייאונדקס מחדש).
-/// `unlisted` = 2 מוציא ספר מהחיפוש; האפליקציה משווה זאת מול הקטלוג אחרי כל עדכון.
+/// גם ספר עם `unlisted` = 2 נשאר באינדקס; האפליקציה מסננת אותו בזמן החיפוש.
 const Set<String> kBookDisplayOnlyColumns = {
   'orderIndex',
   'leadsShelf',
