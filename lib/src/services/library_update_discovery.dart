@@ -62,17 +62,31 @@ class LibraryUpdateDiscovery {
   }
 
   /// סורק את כל ה-releases ומחזיר את ה-edges, הגרסה האחרונה וה-DB המלא.
+  ///
+  /// [localVersion] — גרסת ה-DB המקומי שתשמש לתכנון. בהפצות של
+  /// Otzaria/SeforimLibrary, מניפסטים ששמם הקנוני מציין גרסת מקור ישנה יותר
+  /// מושמטים מההורדה ומהגרף, כי מסלול עדכון מתקדם רק קדימה.
   Future<LibraryDiscoveryResult> discover({
     required bool allowPrerelease,
+    int? localVersion,
   }) async {
     final releases = eligibleReleases(
       await client.fetchReleases(),
       allowPrerelease: allowPrerelease,
     );
+    // The official publisher derives the filename and manifest body from
+    // the same version pair. Other repositories may name assets differently.
+    final usesCanonicalManifestNames = client.owner.toLowerCase() == 'otzaria' &&
+        client.repository.toLowerCase() == 'seforimlibrary';
+    final minimumVersion = usesCanonicalManifestNames ? localVersion : null;
 
     final edges = <PatchEdge>[];
     for (final release in releases) {
       for (final manifestAsset in release.deltaManifestAssets) {
+        if (minimumVersion != null &&
+            _isManifestBeforeVersion(manifestAsset.name, minimumVersion)) {
+          continue;
+        }
         final edge = await _buildEdge(release, manifestAsset);
         if (edge != null) edges.add(edge);
       }
@@ -178,14 +192,23 @@ class LibraryUpdateDiscovery {
     }
   }
 
+  static bool _isManifestBeforeVersion(String name, int version) {
+    final match = _manifestVersionPattern.firstMatch(name);
+    if (match == null) return false;
+    final from = int.tryParse(match.group(1)!);
+    if (from == null || from >= version) return false;
+    final to = int.tryParse(match.group(2)!);
+    return to != null && name == 'patch-v$from-v$to.db.zst.manifest.json';
+  }
+
   /// גרסת ה-release לפי שמות ה-manifest assets, או לפי ה-tag כ-fallback.
   static int releaseVersionOf(LibraryRelease release) {
     var version = 0;
     for (final asset in release.deltaManifestAssets) {
       final match = _manifestVersionPattern.firstMatch(asset.name);
       if (match != null) {
-        final to = int.parse(match.group(2)!);
-        if (to > version) version = to;
+        final to = int.tryParse(match.group(2)!);
+        if (to != null && to > version) version = to;
       }
     }
     if (version == 0) {

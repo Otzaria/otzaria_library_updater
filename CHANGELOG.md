@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `LibraryUpdateDiscovery.discover(localVersion: …)` skips canonically named
+  delta manifests published by `Otzaria/SeforimLibrary` when their source
+  version is older than the local database. An up-to-date database can skip
+  all delta manifest requests. Discovery still resolves the selected split
+  full-database manifest when available.
+
 - `kBookDisplayOnlyColumns` also contains `unlisted` (schema 8,
   `book.unlisted`: 0 = listed, 1 = kept out of the library tree and the
   reference finder, 2 = also out of search), so a delta that only adds the column
