@@ -210,43 +210,104 @@ void main() {
     });
 
     for (final (local, expected) in [
-      (1, ['1-2', '1-3', '2-3']),
-      (2, ['2-3']),
-      (3, <String>[]),
+      (1, [(1, 2), (1, 3), (2, 3)]),
+      (2, [(2, 3)]),
+      (3, <(int, int)>[]),
     ]) {
-      test('גרסה מקומית $local: יורדים רק ה-manifests שמתחילים ממנה והלאה',
-          () async {
-        final requests = <String>[];
-        final client = buildClient(requests: requests);
-        final result = await LibraryUpdateDiscovery(client: client)
-            .discover(allowPrerelease: false, localVersion: local);
+      test(
+        'גרסה מקומית $local: יורדים רק ה-manifests שמתחילים ממנה והלאה',
+        () async {
+          final requests = <String>[];
+          final client = buildClient(requests: requests);
+          final result = await LibraryUpdateDiscovery(
+            client: client,
+          ).discover(allowPrerelease: false, localVersion: local);
 
-        expect(requests.where((u) => u.endsWith('.manifest.json')),
-            hasLength(expected.length));
-        expect(
-          result.edges.map((e) => '${e.fromVersion}-${e.toVersion}').toSet(),
-          expected.toSet(),
+          expect(
+            requests
+                .where((u) => u.endsWith('.manifest.json'))
+                .map((u) => Uri.parse(u).pathSegments.last),
+            unorderedEquals([
+              for (final (from, to) in expected)
+                'patch-v$from-v$to.db.zst.manifest.json',
+            ]),
+          );
+          expect(
+            result.edges.map((e) => (e.fromVersion, e.toVersion)),
+            unorderedEquals(expected),
+          );
+
+          final full = await LibraryUpdateDiscovery(
+            client: buildClient(),
+          ).discover(allowPrerelease: false);
+          LibraryUpdatePlan planOf(LibraryDiscoveryResult r) =>
+              const LibraryUpdatePlanner().plan(
+                localVersion: local,
+                localSchemaVersion: 1,
+                hasLocalVersionMeta: true,
+                latestVersion: r.latestVersion,
+                latestDbSchemaVersion: r.latestDbSchemaVersion,
+                edges: r.edges,
+                latestFullDbAsset: r.latestFullDbAsset,
+                latestReleaseTag: r.latestReleaseTag,
+              );
+          final plan = planOf(result);
+          expect(plan.targetVersion, 3);
+          expect(plan, planOf(full));
+        },
+      );
+    }
+
+    for (final (label, owner, manifestName) in [
+      ('שם חלופי', 'Otzaria', 'patch-legacy.db.zst.manifest.json'),
+      ('אפס מוביל', 'Otzaria', 'patch-v01-v3.db.zst.manifest.json'),
+      (
+        'גרסת מקור מחוץ לטווח',
+        'Otzaria',
+        'patch-v999999999999999999999-v3.db.zst.manifest.json',
+      ),
+      (
+        'גרסת יעד מחוץ לטווח',
+        'Otzaria',
+        'patch-v1-v999999999999999999999.db.zst.manifest.json',
+      ),
+      ('מאגר חלופי', 'OtherOwner', 'patch-v1-v3.db.zst.manifest.json'),
+    ]) {
+      test('$label: גרסת הדלתא נקראת מהמניפסט', () async {
+        final releases = jsonEncode([
+          {
+            'tag_name': 'v3',
+            'assets': [
+              for (final name in [manifestName, 'patch-v2-v3.db.zst'])
+                {
+                  'name': name,
+                  'browser_download_url': 'https://x/v3/$name',
+                  'size': 100,
+                },
+            ],
+          },
+        ]);
+        final mock = MockClient((request) async {
+          if (request.url.host == 'api.github.com') {
+            return http.Response(releases, 200);
+          }
+          if (request.url.pathSegments.last == manifestName) {
+            return http.Response(_manifestJson(2, 3), 200);
+          }
+          return http.Response('not found', 404);
+        });
+        final discovery = LibraryUpdateDiscovery(
+          client: GithubLibraryReleaseClient(owner: owner, httpClient: mock),
         );
 
-        final full = await LibraryUpdateDiscovery(client: buildClient())
-            .discover(allowPrerelease: false);
-        LibraryUpdatePlan planOf(LibraryDiscoveryResult r) =>
-            const LibraryUpdatePlanner().plan(
-              localVersion: local,
-              localSchemaVersion: 1,
-              hasLocalVersionMeta: true,
-              latestVersion: r.latestVersion,
-              latestDbSchemaVersion: r.latestDbSchemaVersion,
-              edges: r.edges,
-              latestFullDbAsset: r.latestFullDbAsset,
-              latestReleaseTag: r.latestReleaseTag,
-            );
-        final plan = planOf(result);
-        final fullPlan = planOf(full);
-        expect(plan.kind, fullPlan.kind);
-        expect(plan.targetVersion, 3);
-        expect(plan.deltaSteps.map((e) => e.manifestUrl),
-            fullPlan.deltaSteps.map((e) => e.manifestUrl));
+        final result = await discovery.discover(
+          allowPrerelease: false,
+          localVersion: 2,
+        );
+
+        expect(result.latestVersion, 3);
+        expect(result.edges.single.fromVersion, 2);
+        expect(result.edges.single.toVersion, 3);
       });
     }
 

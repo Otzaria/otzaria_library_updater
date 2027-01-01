@@ -2,12 +2,17 @@
 
 ## Unreleased
 
-- `LibraryUpdateDiscovery.discover(localVersion: …)` skips the delta manifests
-  whose file name says they start before the local version. No update route can
-  use them, so the plan is the same. A library that is already up to date
-  downloads no manifest at all, instead of every manifest ever published (102
-  sequential downloads, 37 seconds, on a first check of v44). Without the
-  argument nothing changes.
+- `LibraryUpdateDiscovery.discover(localVersion: …)` skips canonically named
+  delta manifests published by `Otzaria/SeforimLibrary` when their source
+  version is older than the local database. An up-to-date database can skip
+  all delta manifest requests. Discovery still resolves the selected split
+  full-database manifest when available.
+
+- `kBookDisplayOnlyColumns` also contains `unlisted` (schema 8,
+  `book.unlisted`: 0 = listed, 1 = kept out of the library tree and the
+  reference finder, 2 = also out of search), so a delta that only adds the column
+  or marks a book does not re-index it. The text of a level 2 book stays in the
+  index; the app leaves the book out of the results when it searches.
 
 - `PatchDownloader.downloadSplitParts` downloads and verifies the parts of a
   split asset like `downloadSplitToFile` (same lock, resume tokens, progress
